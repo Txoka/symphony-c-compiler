@@ -802,14 +802,15 @@ class Backend:
             register = next((item for item in choices if item not in forbidden), None)
             if register is not None:
                 self.register_values.update((value, register) for value in values)
-        live_values = [
-            value for value in live_values if value not in self.register_values
-        ]
-        self.temp_offsets = {}
-        for slot, value in enumerate(live_values):
-            self.temp_offsets[value] = self.temp_base + 4 * (slot + 1)
-
-        return self.temp_base + 4 * len(live_values)
+        # The same interference checks that made a web safe to coalesce
+        # in a register also let an entirely spilled web share one word.
+        spilled = [group for group in groups if not (group & self.register_values.keys())]
+        self.temp_offsets = {
+            value: self.temp_base + 4 * (slot + 1)
+            for slot, group in enumerate(spilled)
+            for value in group
+        }
+        return self.temp_base + 4 * len(spilled)
 
     def function(self, f):
         a = self.a
@@ -1016,6 +1017,13 @@ class Backend:
                 self.emit_zero_bss()
                 continue
             elif op in ("cast", "copy"):
+                slot = self.temp_offsets.get(i.dst)
+                if (
+                    slot is not None and slot == self.temp_offsets.get(i.args[0])
+                    and (op == "copy" or i.type.size == 4)
+                ):
+                    # Only bit-preserving casts can join a copy web.
+                    continue
                 result_register = self.register_values.get(i.dst, 1)
                 self.get(i.args[0], result_register)
                 if op == "cast":
