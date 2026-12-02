@@ -62,9 +62,10 @@ def jump(op, target, immediate=False):
     )
 
 
-def load(size, d, address):
-    return bytes([0x60 + {1: 0, 2: 1, 4: 2}[size], reg(d) * 16, reg(address)])
-
+def load(size, d, address, immediate=False):
+    opcode = (0x70 if immediate else 0x60) + {1: 0, 2: 1, 4: 2}[size]
+    operand = u16(address) if immediate else bytes([reg(address)])
+    return bytes([opcode, reg(d) * 16]) + operand
 
 def store(size, address, value):
     return bytes([0x64 + {1: 0, 2: 1, 4: 2}[size], reg(value), reg(address)])

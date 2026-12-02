@@ -96,10 +96,12 @@ def parse_mem_operand(tok):
     return parse_register(m.group(1))
 
 
-def parse_persistent_address(tok):
+def parse_address_operand(tok, *, require_brackets=False):
     tok = tok.strip()
     if tok.startswith("[") and tok.endswith("]"):
         tok = tok[1:-1].strip()
+    elif require_brackets:
+        raise ValueError(f"expected a bracketed memory operand, got {tok!r}")
     try:
         return parse_register_operand(tok), False
     except ValueError:
@@ -472,8 +474,11 @@ class Assembler:
         if mnem == "jmp" or mnem in COND_JUMP:
             (t,) = operands
             return len(isa.jump("jmp", Register.ZR, not self._is_register(t)))
-        if mnem in ("store_32", "store_16", "store_8", "load_32", "load_16", "load_8"):
+        if mnem in ("store_32", "store_16", "store_8"):
             return len(isa.store(4, Register.ZR, Register.ZR))
+        if mnem in ("load_32", "load_16", "load_8"):
+            address, immediate = parse_address_operand(operands[1], require_brackets=True)
+            return len(isa.load(4, Register.ZR, address, immediate))
         if mnem == "push":
             return len(isa.push(Register.SP))
         if mnem == "pop":
@@ -490,7 +495,7 @@ class Assembler:
             return len(isa.screen(0, Register.ZR, False)) if self._is_register(value) else len(isa.screen(0, 0, True))
         if mnem in ("persistent_load", "persistent_store"):
             address = operands[1] if mnem == "persistent_load" else operands[0]
-            _, immediate = parse_persistent_address(address)
+            _, immediate = parse_address_operand(address)
             return len(isa.persistent_load(Register.ZR, 0, immediate))
         if mnem == "link_return":
             return len(isa.link_return())
@@ -591,8 +596,8 @@ class Assembler:
             size = {"load_32": 4, "load_16": 2, "load_8": 1}[mnem]
             dst, mem = operands
             dst_reg = parse_register_operand(dst)
-            addr_reg = parse_mem_operand(mem)
-            return self._enc(isa.load(size, dst_reg, addr_reg))
+            address, immediate = parse_address_operand(mem, require_brackets=True)
+            return self._enc(isa.load(size, dst_reg, address, immediate))
 
         if mnem == "push":
             (r,) = operands
@@ -653,14 +658,14 @@ class Assembler:
 
         if mnem == "persistent_load":
             d, address = operands
-            value, immediate = parse_persistent_address(address)
+            value, immediate = parse_address_operand(address)
             return self._enc(isa.persistent_load(
                 parse_register_operand(d), value, immediate
             ))
 
         if mnem == "persistent_store":
             address, value = operands
-            target, immediate = parse_persistent_address(address)
+            target, immediate = parse_address_operand(address)
             return self._enc(isa.persistent_store(
                 target, parse_register_operand(value), immediate
             ))

@@ -21,6 +21,7 @@ class Fixup:
     size: int
     op: str | None = None
     addend: int = 0
+    width: int = 0
 
 
 class Assembler:
@@ -90,6 +91,15 @@ class Assembler:
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
 
+    def load_symbol(self, width, register, label):
+        """Load a fixed-address object with a relaxable absolute operand."""
+        assert not self.target.pic
+        placeholder = self._padded(isa.constant(register, 0) + isa.load(width, register, register))
+        self.fixups.append(Fixup(
+            len(self.code), "load", label, register, len(placeholder), width=width,
+        ))
+        self.emit_data(placeholder)
+
     def branch(self, op, label, scratch=None):
         scratch = ABI.scratch_register if scratch is None else scratch
         if not self.target.pic:
@@ -150,6 +160,7 @@ class Assembler:
         load_address = 0 if self.target.pic else self.target.load_address
         short_sizes = {
             "address": 4,
+            "load": 4,
             "branch": 4,
             "call": 12 if self.target.fixed_instruction_width else 10,
         }
@@ -209,6 +220,14 @@ class Assembler:
                     isa.mov(fixup.register, target, True) if immediate
                     else isa.constant(fixup.register, target)
                 )
+            elif fixup.kind == "load":
+                register = fixup.register
+                if immediate:
+                    encoded = isa.load(fixup.width, register, target, immediate=True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(register, target) + isa.load(fixup.width, register, register)
+                    )
             else:
                 encoded = self._encode_control(fixup, target, immediate)
                 if self.target.preset == "assembly":

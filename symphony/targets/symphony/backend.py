@@ -1039,8 +1039,12 @@ class Backend:
                     self.normalize(result_register, i.type)
             elif op == "load":
                 result_register = self.register_values.get(i.dst, 1)
-                address_register = self.operand_register(i.args[0], result_register)
-                a.emit(isa.load(i.type.size, result_register, address_register))
+                address = self.rematerialized.get(i.args[0])
+                if not self.target.pic and address is not None and address.op == "global_addr":
+                    a.load_symbol(i.type.size, result_register, address.extra)
+                else:
+                    address_register = self.operand_register(i.args[0], result_register)
+                    a.emit(isa.load(i.type.size, result_register, address_register))
                 self.normalize(result_register, i.type)
             elif op == "store":
                 address_register, value_register = self.operand_registers(*i.args)
