@@ -67,9 +67,10 @@ def load(size, d, address, immediate=False):
     operand = u16(address) if immediate else bytes([reg(address)])
     return bytes([opcode, reg(d) * 16]) + operand
 
-def store(size, address, value):
-    return bytes([0x64 + {1: 0, 2: 1, 4: 2}[size], reg(value), reg(address)])
-
+def store(size, address, value, immediate=False):
+    opcode = (0x74 if immediate else 0x64) + {1: 0, 2: 1, 4: 2}[size]
+    operand = u16(address) if immediate else bytes([reg(address)])
+    return bytes([opcode, reg(value)]) + operand
 
 def input_(d):
     return bytes([0x01, reg(d) * 16])

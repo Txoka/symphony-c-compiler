@@ -99,6 +99,20 @@ class PresetTests(unittest.TestCase):
                     machine.write(address, 42, 1)
                     self.assertEqual(machine.run(a.labels["end"]), 42)
 
+    def test_symbolic_store_uses_absolute_operand_only_when_in_range(self):
+        for isa in ("symphony", "dynphony"):
+            for address in (0xFFFF, 0x10000):
+                with self.subTest(isa=isa, address=address):
+                    a = Assembler(Target(isa=isa, preset="strict"))
+                    a.store_symbol(1, 2, "static", scratch=1)
+                    a.label("end")
+                    a.finish(lambda _: {"static": address})
+                    self.assertEqual(a.code[0], 0x74 if address <= 0xFFFF else 0x31)
+                    machine = Machine(a.code, ram_size=1 << 17, symphony=isa == "symphony")
+                    machine.regs[2] = 42
+                    machine.run(a.labels["end"])
+                    self.assertEqual(machine.read(address, 1), 42)
+
     def test_mixed_call_arguments_preserve_cycles_and_indirect_target(self):
         for indirect_target in (None, 3):
             with self.subTest(indirect_target=indirect_target):

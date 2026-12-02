@@ -22,6 +22,7 @@ class Fixup:
     op: str | None = None
     addend: int = 0
     width: int = 0
+    scratch: int = 0
 
 
 class Assembler:
@@ -100,6 +101,16 @@ class Assembler:
         ))
         self.emit_data(placeholder)
 
+    def store_symbol(self, width, register, label, scratch):
+        """Store to a fixed-address object with a relaxable absolute operand."""
+        assert not self.target.pic
+        placeholder = self._padded(isa.constant(scratch, 0) + isa.store(width, scratch, register))
+        self.fixups.append(Fixup(
+            len(self.code), "store", label, register, len(placeholder),
+            width=width, scratch=scratch,
+        ))
+        self.emit_data(placeholder)
+
     def branch(self, op, label, scratch=None):
         scratch = ABI.scratch_register if scratch is None else scratch
         if not self.target.pic:
@@ -161,6 +172,7 @@ class Assembler:
         short_sizes = {
             "address": 4,
             "load": 4,
+            "store": 4,
             "branch": 4,
             "call": 12 if self.target.fixed_instruction_width else 10,
         }
@@ -227,6 +239,14 @@ class Assembler:
                 else:
                     encoded = self._padded(
                         isa.constant(register, target) + isa.load(fixup.width, register, register)
+                    )
+            elif fixup.kind == "store":
+                if immediate:
+                    encoded = isa.store(fixup.width, target, fixup.register, immediate=True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(fixup.scratch, target)
+                        + isa.store(fixup.width, fixup.scratch, fixup.register)
                     )
             else:
                 encoded = self._encode_control(fixup, target, immediate)

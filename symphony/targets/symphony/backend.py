@@ -1047,8 +1047,15 @@ class Backend:
                     a.emit(isa.load(i.type.size, result_register, address_register))
                 self.normalize(result_register, i.type)
             elif op == "store":
-                address_register, value_register = self.operand_registers(*i.args)
-                a.emit(isa.store(i.type.size, address_register, value_register))
+                address, value = i.args
+                definition = self.rematerialized.get(address)
+                if not self.target.pic and definition is not None and definition.op == "global_addr":
+                    value_register = self.operand_register(value, 2)
+                    scratch = 2 if value_register == 1 else 1
+                    a.store_symbol(i.type.size, value_register, definition.extra, scratch)
+                else:
+                    address_register, value_register = self.operand_registers(address, value)
+                    a.emit(isa.store(i.type.size, address_register, value_register))
                 continue
             elif op == "zero":
                 self.get(i.args[0], 1)

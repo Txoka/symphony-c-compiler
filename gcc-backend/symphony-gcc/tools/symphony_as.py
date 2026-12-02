@@ -87,15 +87,6 @@ def parse_register_operand(tok):
     return parse_register(tok.strip())
 
 
-def parse_mem_operand(tok):
-    """`[reg]` -> Register."""
-    tok = tok.strip()
-    m = re.fullmatch(r"\[\s*([A-Za-z0-9]+)\s*\]", tok)
-    if not m:
-        raise ValueError(f"expected [reg] memory operand, got {tok!r}")
-    return parse_register(m.group(1))
-
-
 def parse_address_operand(tok, *, require_brackets=False):
     tok = tok.strip()
     if tok.startswith("[") and tok.endswith("]"):
@@ -475,7 +466,8 @@ class Assembler:
             (t,) = operands
             return len(isa.jump("jmp", Register.ZR, not self._is_register(t)))
         if mnem in ("store_32", "store_16", "store_8"):
-            return len(isa.store(4, Register.ZR, Register.ZR))
+            address, immediate = parse_address_operand(operands[0], require_brackets=True)
+            return len(isa.store(4, address, Register.ZR, immediate))
         if mnem in ("load_32", "load_16", "load_8"):
             address, immediate = parse_address_operand(operands[1], require_brackets=True)
             return len(isa.load(4, Register.ZR, address, immediate))
@@ -588,9 +580,9 @@ class Assembler:
         if mnem in ("store_32", "store_16", "store_8"):
             size = {"store_32": 4, "store_16": 2, "store_8": 1}[mnem]
             mem, val = operands
-            addr_reg = parse_mem_operand(mem)
+            address, immediate = parse_address_operand(mem, require_brackets=True)
             val_reg = parse_register_operand(val)
-            return self._enc(isa.store(size, addr_reg, val_reg))
+            return self._enc(isa.store(size, address, val_reg, immediate))
 
         if mnem in ("load_32", "load_16", "load_8"):
             size = {"load_32": 4, "load_16": 2, "load_8": 1}[mnem]
