@@ -35,8 +35,6 @@ def render_assembly(image, text_size, control_targets):
     lines = [
         f"// {target.isa.capitalize()} at {target.load_address:#x}",
         "// Assemble and link at this address. BSS requires zeroed RAM.",
-        ".text",
-        ".globl _start",
     ]
     for offset, mnemonic, operands in decode_text(image.binary[:text_size], target):
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
@@ -60,10 +58,8 @@ def render_assembly(image, text_size, control_targets):
     for offset in sorted(set(labels) | {image_size}):
         if not text_size <= offset <= image_size:
             continue
-        while cursor < offset:
-            chunk = image.binary[cursor:min(cursor + 16, offset)]
-            lines.append("    .byte " + ", ".join(f"{byte:#04x}" for byte in chunk))
-            cursor += len(chunk)
+        lines.extend(f"    U8 {byte:#04x}" for byte in image.binary[cursor:offset])
+        cursor = offset
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
     if "@bss.start" in image.symbols:
         start, end = (image.symbols[key] for key in ("@bss.start", "@bss.end"))

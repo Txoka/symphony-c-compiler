@@ -233,7 +233,7 @@ class Assembler:
                     self.labels[name] = (self.cur_section, offsets[self.cur_section])
                 parsed_lines.append(("label", name))
                 continue
-            if line.startswith("."):
+            if line.startswith(".") or line.split(None, 1)[0] == "U8":
                 self._handle_directive(line, offsets, parsed_lines)
                 continue
             # instruction
@@ -321,6 +321,12 @@ class Assembler:
             if name != ".ascii":
                 data += b"\x00"
             parsed_lines.append(("data", self.cur_section, bytes(data)))
+            offsets[self.cur_section] += len(data)
+            return
+
+        if name == "U8":
+            data = bytes([int(rest, 0)])
+            parsed_lines.append(("data", self.cur_section, data))
             offsets[self.cur_section] += len(data)
             return
 

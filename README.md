@@ -54,7 +54,7 @@ jumps and calls can still reach higher addresses through a register.
 use labels. A known target of a long register jump appears in a comment beside
 that jump. The assembly preset implies `--bss=assume-zeroed`: zero-initialized
 static objects have reserved addresses, and startup assumes their RAM is zero.
-Initialized data is emitted as `.byte` directives.
+Initialized data is emitted as one `U8` literal per byte.
 
 Reassemble using the repository's Symphony assembler and linker:
 
