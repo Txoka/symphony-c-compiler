@@ -35,6 +35,8 @@ def render_assembly(image, text_size, control_targets):
     lines = [
         f"// {target.isa.capitalize()} at {target.load_address:#x}",
         "// Assemble and link at this address. BSS requires zeroed RAM.",
+        "// .text",
+        "// .globl _start",
     ]
     for offset, mnemonic, operands in decode_text(image.binary[:text_size], target):
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
