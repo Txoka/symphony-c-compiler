@@ -17,6 +17,8 @@ class Instruction:
     extra: object = None
 
 
+INVERT_COMPARISON = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+
 TERMINATORS = {
     "jump",
     "branch_if",

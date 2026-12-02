@@ -1,10 +1,9 @@
 """Fuse single-use comparison values into conditional branches."""
 
-from ..ir import BasicBlock, Instruction
+from ..ir import INVERT_COMPARISON, BasicBlock, Instruction
 
 
 _COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
-_INVERT = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
 
 def fuse_comparison_zero_tests(function):
@@ -46,9 +45,9 @@ def fuse_comparison_zero_tests(function):
                     ):
                         operator = inner.extra
                         if outer.extra == "==":
-                            operator = _INVERT[operator]
+                            operator = INVERT_COMPARISON[operator]
                         if not instruction.extra[0]:
-                            operator = _INVERT[operator]
+                            operator = INVERT_COMPARISON[operator]
                         removed.update((outer.dst, inner.dst))
                         instruction = Instruction(
                             "cbranch_if", args=inner.args, type=inner.type,
@@ -103,7 +102,7 @@ def fuse_comparison_branches(function):
                 ):
                     operator = comparison.extra
                     if not instruction.extra[0]:
-                        operator = _INVERT[operator]
+                        operator = INVERT_COMPARISON[operator]
                     fused_values.add(value)
                     instruction = Instruction(
                         "cbranch_if",

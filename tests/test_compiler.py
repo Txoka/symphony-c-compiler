@@ -1813,6 +1813,22 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[count])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_branch_compare_uses_allocated_operands(self):
+        result = compile_source("""
+            int check(int left, int right) {
+                if (left < right) return 7;
+                return 13;
+            }
+            int (*keep)(int, int) = check;
+            int main(void) { return keep((int)input(), 0); }
+        """, target=Target(preset="assembly"))
+        body = result.image.assembly.split("\ncheck:\n", 1)[1]
+        self.assertRegex(body, r"(?m)^    cmp r[3-6], r[3-6]$")
+        for value, expected in ((0xFFFFFFFF, 7), (0, 13)):
+            with self.subTest(value=value):
+                machine = Machine(result.image.binary, 4096, inputs=[value])
+                self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
+
     def test_store_uses_allocated_address_and_value(self):
         result = compile_source("""
             unsigned values[2];

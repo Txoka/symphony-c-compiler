@@ -50,6 +50,7 @@ from symphony.middle.ssa.verify import SSAVerificationError
 from symphony.emulator import Machine, native_available, native_run
 from symphony.targets.symphony import generate, Target
 from symphony.targets.symphony.legalize import legalize_runtime_arithmetic
+from symphony.targets.symphony.layout import backedge_layout
 
 
 def _build(source):
@@ -551,6 +552,31 @@ class InlineTests(unittest.TestCase):
 
 
 class OptimizationTests(unittest.TestCase):
+    def test_backedge_layout_only_bypasses_coalesced_edge_copies(self):
+        function = FunctionIR("loop", [], [], [
+            BasicBlock("entry", [Instruction("jump", extra="body")]),
+            BasicBlock("test", [
+                Instruction("cbranch_if", args=(1, 0), type=UINT, extra=("==", "exit")),
+            ]),
+            BasicBlock("continue", [
+                Instruction("copy", 2, (1,), UINT),
+                Instruction("jump", extra="body"),
+            ]),
+            BasicBlock("body", [
+                Instruction("store", args=(2, 0), type=UINT),
+                Instruction("jump", extra="test"),
+            ]),
+            BasicBlock("exit", [Instruction("return")]),
+        ], 3)
+
+        original = function.instructions
+        self.assertEqual(backedge_layout(function, {1: 3, 2: 4}), original)
+        optimized = backedge_layout(function, {1: 3, 2: 3})
+        self.assertEqual([item.op for item in optimized],
+                         ["label", "store", "cbranch_if", "return"])
+        self.assertEqual(optimized[2].extra, ("!=", "body"))
+        self.assertEqual(function.instructions, original)
+
     def test_allocator_marks_call_crossing_values_and_interference(self):
         function = FunctionIR("alloc", [], [], [BasicBlock("entry", [
             Instruction("const", 0, (), INT, 1),

@@ -5,6 +5,7 @@ from .abi import ABI
 from .assembler import Assembler
 from .assembly import render_assembly
 from .strict import decode_text
+from .layout import backedge_layout
 from .config import Image, Target
 from ...middle.model import CompileError, align_up
 from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
@@ -426,6 +427,19 @@ class Backend:
         self.slot_address(self.temp_offsets[v])
         self.a.emit(isa.load(4, r, 7))
 
+    def operand_register(self, value, scratch):
+        register = self.register_values.get(value)
+        if register is None:
+            self.get(value, scratch)
+            return scratch
+        return register
+
+    def operand_registers(self, left, right):
+        left_scratch = 2 if self.register_values.get(right) == 1 else 1
+        left_register = self.operand_register(left, left_scratch)
+        right_register = self.operand_register(right, 1 if left_register == 2 else 2)
+        return left_register, right_register
+
     def put(self, v, r=1):
         if v in self.register_values:
             destination = self.register_values[v]
@@ -835,6 +849,7 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
+        instructions = backedge_layout(f, self.register_values)
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
             instruction.op in ("return", "tailcall", "direct_tailcall")
@@ -1023,15 +1038,7 @@ class Backend:
                 a.emit(isa.load(i.type.size, result_register, result_register))
                 self.normalize(result_register, i.type)
             elif op == "store":
-                address, value = i.args
-                address_register = self.register_values.get(address)
-                value_register = self.register_values.get(value)
-                if address_register is None:
-                    address_register = 2 if value_register == 1 else 1
-                    self.get(address, address_register)
-                if value_register is None:
-                    value_register = 1 if address_register == 2 else 2
-                    self.get(value, value_register)
+                address_register, value_register = self.operand_registers(*i.args)
                 a.emit(isa.store(i.type.size, address_register, value_register))
                 continue
             elif op == "zero":
@@ -1202,15 +1209,17 @@ class Backend:
                     if left_immediate is not None:
                         left, right = right, left
                         immediate = left_immediate
-                self.get(left, 1)
                 if immediate is None:
-                    self.get(right, 2)
+                    left_register, right_operand = self.operand_registers(left, right)
+                else:
+                    left_register = self.operand_register(left, 1)
+                    right_operand = immediate
                 a.emit(
                     isa.alu(
                         "cmp",
                         15,
-                        1,
-                        immediate if immediate is not None else 2,
+                        left_register,
+                        right_operand,
                         immediate is not None,
                     )
                 )
@@ -1223,8 +1232,8 @@ class Backend:
                 self.normalize(1, i.type)
             elif op == "branch_if":
                 truthy, target_label = i.extra
-                self.get(i.args[0], 1)
-                a.emit(isa.alu("cmp", 15, 1, 0))
+                register = self.operand_register(i.args[0], 1)
+                a.emit(isa.alu("cmp", 15, register, 0))
                 a.branch("jne" if truthy else "je", target_label)
                 continue
             elif op == "return":
