@@ -28,6 +28,7 @@ class Backend:
         self.private_id = 0
         self.needs_stack_overflow = False
         self.bss_clear_unroll = None
+        self.sp_frame = None
         self.select_bss_sections()
 
     def unique(self):
@@ -412,6 +413,9 @@ class Backend:
         return False
 
     def slot_address(self, offset, r=7):
+        if self.sp_frame is not None:
+            self.a.emit(isa.alu("add", r, 14, self.sp_frame - offset, True))
+            return
         if offset <= 0xFFFF:
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, offset, True))
         else:
@@ -787,6 +791,21 @@ class Backend:
         callee_registers = [8, 9, 10]
         if not self.target.pic:
             callee_registers.append(12)
+        # A fixed frame can use sp throughout the function when every call
+        # passes its arguments in registers. Indirect call setup can push a
+        # temporary, and stack parameters and dynamic locals need a stable fp.
+        sp_frame_eligible = (
+            self.temp_base + 4 * len(live_values) <= 0xFFFF
+            and len(f.params) <= len(ABI.argument_registers)
+            and all(
+                item.op not in ("stack_mark", "stack_alloc", "stack_restore", "call", "tailcall")
+                and (item.op not in ("direct_call", "direct_tailcall")
+                     or len(item.args) <= len(ABI.argument_registers))
+                for item in instructions
+            )
+        )
+        if sp_frame_eligible:
+            callee_registers.append(ABI.frame_pointer)
         for group in ordered:
             values = groups[group]
             assigned = {
@@ -821,9 +840,17 @@ class Backend:
         }
         return self.temp_base + 4 * len(spilled)
 
+    def release_frame(self, frame):
+        if self.sp_frame is not None:
+            self.a.emit(isa.alu("add", 14, 14, frame, True))
+        else:
+            self.a.emit(isa.mov(14, ABI.frame_pointer))
+            self.a.emit(isa.pop(ABI.frame_pointer))
+
     def function(self, f):
         a = self.a
         a.label(f.name)
+        self.sp_frame = None
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
@@ -848,6 +875,8 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
+        if ABI.frame_pointer in self.register_values.values():
+            self.sp_frame = frame
         instructions = backedge_layout(f, self.register_values)
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
@@ -868,7 +897,7 @@ class Backend:
         staged_seventh = len(f.params) >= len(ABI.argument_registers)
         self.frames[f.name] = (
             frame + 4 * len(saved_registers)
-            + (4 if uses_frame else 0) + (4 if saves_link else 0)
+            + (4 if uses_frame and self.sp_frame is None else 0) + (4 if saves_link else 0)
         )
         if self.frames[f.name] >= self.target.ram_size:
             raise CompileError(f"{f.name}: stack frame exceeds RAM")
@@ -881,8 +910,9 @@ class Backend:
         for register in saved_registers:
             a.emit(isa.push(register))
         if uses_frame:
-            a.emit(isa.push(ABI.frame_pointer))
-            a.emit(isa.mov(ABI.frame_pointer, 14))
+            if self.sp_frame is None:
+                a.emit(isa.push(ABI.frame_pointer))
+                a.emit(isa.mov(ABI.frame_pointer, 14))
             if frame <= 0xFFFF:
                 a.emit(isa.alu("sub", 14, 14, frame, True))
             else:
@@ -1178,8 +1208,7 @@ class Backend:
                 )
                 self.place_call_arguments(i.args[1:], None if symbolic else i.args[0])
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
@@ -1192,8 +1221,7 @@ class Backend:
             elif op == "direct_tailcall":
                 self.place_call_arguments(i.args)
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
@@ -1246,8 +1274,7 @@ class Backend:
                 if i.args:
                     self.get(i.args[0], 1)
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
@@ -1273,8 +1300,7 @@ class Backend:
             return
         a.label(epilogue)
         if uses_frame:
-            a.emit(isa.mov(14, ABI.frame_pointer))
-            a.emit(isa.pop(ABI.frame_pointer))
+            self.release_frame(frame)
         for register in reversed(saved_registers):
             a.emit(isa.pop(register))
         if saves_link:
