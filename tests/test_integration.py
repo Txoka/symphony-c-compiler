@@ -40,6 +40,7 @@ class RepositoryCoverageTests(unittest.TestCase):
         self.assertEqual(
             CONTINUOUS_CASES,
             {
+                "quicksort.c",
                 "unbounded/game_of_life.c",
                 "unbounded/hypercube.c",
                 "unbounded/pong.c",
