@@ -419,20 +419,14 @@ static void visualize(
     }
 
     /* Swapped columns already receive their new bars through the highlights. */
-    for (unsigned int i = 0u; i < 3u; i += 1u)
-        restore_if_visible(buffer, previous[i], h0, h1, h2);
+    for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
+        restore_if_visible(buffer, *old, h0, h1, h2);
 
     /* Later highlights have priority when indices overlap. */
-    if (h0 != NO_INDEX) {
-        if (h0 != h1) {
-            if (h0 != h2)
-                draw_column(buffer, h0, highlight_colors[style][0]);
-        }
-    }
-    if (h1 != NO_INDEX) {
-        if (h1 != h2)
-            draw_column(buffer, h1, highlight_colors[style][1]);
-    }
+    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
+        draw_column(buffer, h0, highlight_colors[style][0]);
+    if (h1 != NO_INDEX && h1 != h2)
+        draw_column(buffer, h1, highlight_colors[style][1]);
     if (h2 != NO_INDEX)
         draw_column(buffer, h2, COLOR_PIVOT);
 
