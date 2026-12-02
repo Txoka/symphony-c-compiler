@@ -140,6 +140,31 @@ class Assembler:
         self.address(ABI.call_target_register, label)
         self.call_register(ABI.call_target_register)
 
+    def _thread_branches(self, removed):
+        """Bypass targets whose first instruction is an unconditional jump."""
+        jumps = {
+            fixup.offset: fixup for fixup in self.fixups
+            if fixup.kind == "branch" and fixup.op == "jmp" and fixup.offset not in removed
+        }
+        for index, fixup in enumerate(self.fixups):
+            if fixup.kind != "branch" or fixup.offset in removed:
+                continue
+            label = fixup.label
+            target = self.labels.get(label)
+            visited = {fixup.offset}
+            while target in jumps and target not in visited:
+                visited.add(target)
+                label = jumps[target].label
+                target = self.labels.get(label)
+            # Keep cycles intact. Only retarget when the branch is guaranteed
+            # to fit in the short form, even before layout shrinks the image.
+            if (
+                target is not None and target not in visited and target not in removed
+                and self.target.load_address + target <= 0xFFFF
+                and label != fixup.label
+            ):
+                self.fixups[index] = replace(fixup, label=label)
+
     def _fold_branch_pairs(self):
         """Invert a conditional skip over an otherwise unreachable jump."""
         inverse = {
@@ -189,6 +214,7 @@ class Assembler:
             if fixup.kind == "branch" and fixup.offset not in backedge_entries
             and self.labels.get(fixup.label) == fixup.offset + fixup.size
         }
+        self._thread_branches(fallthrough)
         sizes = [
             0 if fixup.offset in fallthrough else
             fixup.size if self.target.pic else short_sizes[fixup.kind]
