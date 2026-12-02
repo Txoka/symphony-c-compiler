@@ -1,4 +1,7 @@
-"""Symbolic Symphony-family assembly, relocation, and final control relaxation."""
+"""Symbolic Symphony-family assembly, relocation, and layout relaxation."""
+
+from bisect import bisect_left
+from dataclasses import dataclass
 
 from ...middle.model import CompileError
 from . import isa
@@ -9,13 +12,23 @@ class ConditionalBranchRangeError(CompileError):
     """A strict conditional branch cannot reach its absolute target."""
 
 
+@dataclass(frozen=True)
+class Fixup:
+    offset: int
+    kind: str
+    label: str
+    register: int
+    size: int
+    op: str | None = None
+    addend: int = 0
+
+
 class Assembler:
     def __init__(self, target):
         self.target = target
         self.code = bytearray()
         self.labels = {}
         self.fixups = []
-        self.control_fixups = []
         self.control_targets = {}
 
     def emit(self, data):
@@ -62,7 +75,7 @@ class Assembler:
         self.labels[name] = len(self.code)
 
     def address(self, register, label, addend=0):
-        self.fixups.append((len(self.code), register, label, addend))
+        self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
         self.emit(isa.constant(register, 0))
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
@@ -76,9 +89,7 @@ class Assembler:
             else:
                 placeholder = isa.constant(scratch, 0) + isa.jump("jmp", scratch)
                 old_size = 16 if self.target.fixed_instruction_width else len(placeholder)
-            self.control_fixups.append(
-                (len(self.code), "branch", op, label, old_size, scratch)
-            )
+            self.fixups.append(Fixup(len(self.code), "branch", label, scratch, old_size, op))
             self.emit(placeholder)
             return
         self.address(scratch, label)
@@ -87,9 +98,8 @@ class Assembler:
     def call(self, label):
         if not self.target.pic:
             old_size = 24 if self.target.fixed_instruction_width else 21
-            self.control_fixups.append(
-                (len(self.code), "call", None, label, old_size,
-                 ABI.call_target_register)
+            self.fixups.append(
+                Fixup(len(self.code), "call", label, ABI.call_target_register, old_size)
             )
             self.emit(
                 isa.constant(ABI.call_target_register, 0)
@@ -99,71 +109,81 @@ class Assembler:
         self.address(ABI.call_target_register, label)
         self.call_register(ABI.call_target_register)
 
-    def relax_controls(self):
-        """Shrink symbolic fixed-address branches/calls after final layout."""
-        if not self.control_fixups:
-            return
-        short_sizes = {"branch": 4, "call": 12 if self.target.fixed_instruction_width else 10}
-        # In strict mode, start with the smallest possible layout so a label
-        # only fails the U16 check if it remains out of range after layout.
-        choices = {
-            offset: short_sizes[kind] if self.target.strict_isa else old_size
-            for offset, kind, _, _, old_size, _ in self.control_fixups
+    def finish(self, data_symbols=None):
+        """Resolve code and static addresses together with the final text size."""
+        load_address = 0 if self.target.pic else self.target.load_address
+        short_sizes = {
+            "address": 4,
+            "branch": 4,
+            "call": 12 if self.target.fixed_instruction_width else 10,
         }
+        offsets = [fixup.offset for fixup in self.fixups]
+        sizes = [
+            fixup.size if self.target.pic else short_sizes[fixup.kind]
+            for fixup in self.fixups
+        ]
 
-        def translated(position):
-            return position - sum(
-                old_size - choices[offset]
-                for offset, _, _, _, old_size, _ in self.control_fixups
-                if offset < position
-            )
-
+        # Grow out-of-range forms from the shortest layout. The text and
+        # aligned static addresses can only move upward as forms grow.
         while True:
+            shrink = [0]
+            for fixup, size in zip(self.fixups, sizes):
+                shrink.append(shrink[-1] + fixup.size - size)
+            labels = {
+                name: offset - shrink[bisect_left(offsets, offset)]
+                for name, offset in self.labels.items()
+            }
+            if data_symbols is not None:
+                labels.update(data_symbols(len(self.code) - shrink[-1]))
+
             changed = False
-            for offset, kind, _, label, old_size, _ in self.control_fixups:
-                if label not in self.labels:
-                    raise CompileError(f"undefined symbol: {label}")
-                target = self.target.load_address + translated(self.labels[label])
-                size = short_sizes[kind] if target <= 0xFFFF else old_size
-                if choices[offset] != size:
-                    choices[offset] = size
+            for index, fixup in enumerate(self.fixups):
+                if fixup.label not in labels:
+                    raise CompileError(f"undefined symbol: {fixup.label}")
+                target = load_address + labels[fixup.label] + fixup.addend
+                if not 0 <= target <= 0xFFFF and sizes[index] != fixup.size:
+                    sizes[index] = fixup.size
                     changed = True
             if not changed:
                 break
 
-        original = bytes(self.code)
         rebuilt = bytearray()
         cursor = 0
-        for offset, kind, op, label, old_size, scratch in sorted(self.control_fixups):
-            rebuilt.extend(original[cursor:offset])
-            target = self.target.load_address + translated(self.labels[label])
-            immediate = target <= 0xFFFF
-            if kind == "branch":
-                if self.target.strict_isa and not immediate and op != "jmp":
-                    raise ConditionalBranchRangeError(
-                        f"{op} target {label} at {target:#x} exceeds the strict U16 range"
-                    )
-                selected = isa.jump(op, target if immediate else scratch, immediate)
+        for fixup, size in zip(self.fixups, sizes):
+            rebuilt.extend(self.code[cursor:fixup.offset])
+            target = load_address + labels[fixup.label] + fixup.addend
+            immediate = size == short_sizes[fixup.kind] and 0 <= target <= 0xFFFF
+            if fixup.kind == "address":
+                encoded = (
+                    isa.mov(fixup.register, target, True) if immediate
+                    else isa.constant(fixup.register, target)
+                )
             else:
-                selected = self._call_bytes(target if immediate else scratch, immediate)
-            if not immediate:
-                selected = isa.constant(scratch, target) + selected
-            encoded = self._padded(selected)
-            if self.target.preset == "assembly":
-                jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
-                self.control_targets[len(rebuilt) + len(encoded) - jump_width] = label
+                encoded = self._encode_control(fixup, target, immediate)
+                if self.target.preset == "assembly":
+                    jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
+                    self.control_targets[len(rebuilt) + len(encoded) - jump_width] = fixup.label
+            assert len(encoded) == size
             rebuilt.extend(encoded)
-            cursor = offset + old_size
-        rebuilt.extend(original[cursor:])
+            cursor = fixup.offset + fixup.size
+        rebuilt.extend(self.code[cursor:])
         self.code = rebuilt
-        self.labels = {
-            label: translated(offset) for label, offset in self.labels.items()
-        }
-        self.fixups = [
-            (translated(offset), register, label, addend)
-            for offset, register, label, addend in self.fixups
-        ]
-        self.control_fixups.clear()
+        self.labels = labels
+        self.fixups.clear()
+
+    def _encode_control(self, fixup, target, immediate):
+        operand = target if immediate else fixup.register
+        if fixup.kind == "branch":
+            if self.target.strict_isa and not immediate and fixup.op != "jmp":
+                raise ConditionalBranchRangeError(
+                    f"{fixup.op} target {fixup.label} at {target:#x} exceeds the strict U16 range"
+                )
+            encoded = isa.jump(fixup.op, operand, immediate)
+        else:
+            encoded = self._call_bytes(operand, immediate)
+        if not immediate:
+            encoded = isa.constant(fixup.register, target) + encoded
+        return self._padded(encoded)
 
     def _padded(self, data):
         if not self.target.fixed_instruction_width:
@@ -174,18 +194,5 @@ class Assembler:
         result = bytes(self.code)
         self.code = saved
         return result
-
-    def finish(self):
-        self.relax_controls()
-        for offset, register, label, addend in self.fixups:
-            if label not in self.labels:
-                raise CompileError(f"undefined symbol: {label}")
-            value = (
-                self.labels[label]
-                + addend
-                + (0 if self.target.pic else self.target.load_address)
-            )
-            self.code[offset : offset + 12] = isa.constant(register, value)
-
 
 __all__ = ["Assembler"]

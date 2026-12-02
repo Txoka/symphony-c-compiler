@@ -8,9 +8,11 @@ import unittest
 
 from symphony.compiler import compile_source
 from symphony.emulator import Machine
+from symphony.middle.ir import ModuleIR
 from symphony.middle.model import CompileError
 from symphony.targets.symphony import Target
 from symphony.targets.symphony.assembler import Assembler
+from symphony.targets.symphony.backend import Backend
 from symphony.targets.symphony.strict import decode_text
 
 
@@ -64,6 +66,50 @@ class PresetTests(unittest.TestCase):
                     "68 10 02 00", "01 10 00 ff"):
             with self.subTest(raw=raw), self.assertRaises(CompileError):
                 list(decode_text(bytes.fromhex(raw), target))
+
+    def test_address_relaxation_uses_aligned_final_layout(self):
+        for isa in ("symphony", "dynphony"):
+            for addend, size, address in ((7, 4, 0xFFFF), (8, 12, 0x10008)):
+                with self.subTest(isa=isa, addend=addend):
+                    target = Target(isa=isa, preset="strict", load_address=0xFFF0)
+                    a = Assembler(target)
+                    a.address(1, "static", addend)
+                    a.label("end")
+                    a.finish(lambda text_size: {"static": (text_size + 7) & ~7})
+                    self.assertEqual(len(a.code), size)
+                    self.assertEqual(a.labels["end"], size)
+                    machine = Machine(
+                        a.code, load_address=0xFFF0, symphony=isa == "symphony"
+                    )
+                    self.assertEqual(machine.run(0xFFF0 + size), address)
+
+    def test_mixed_call_arguments_preserve_cycles_and_indirect_target(self):
+        for indirect_target in (None, 3):
+            with self.subTest(indirect_target=indirect_target):
+                backend = Backend(ModuleIR([], []), Target(isa="dynphony"))
+                backend.register_values = {1: 1, 2: 2, 3: 3, 7: 7}
+                backend.rematerialized = {}
+                backend.temp_offsets = {8: 16}
+                count = backend.place_call_arguments(
+                    (2, 1, 8, 7, 2, 1, 7, 2, 8), indirect_target
+                )
+                machine = Machine(backend.a.code, ram_size=4096)
+                machine.regs[1] = 11
+                machine.regs[2] = 22
+                machine.regs[3] = 0x1234
+                machine.regs[7] = 77
+                machine.regs[11] = 1024
+                machine.regs[14] = 2048
+                machine.write(1008, 88, 4)
+                machine.run(len(backend.a.code))
+
+                self.assertEqual(list(machine.regs[1:8]), [22, 11, 88, 77, 22, 11, 77])
+                self.assertEqual(count, 2)
+                self.assertEqual(machine.regs[14], 2040)
+                self.assertEqual(machine.read(2040, 4), 22)
+                self.assertEqual(machine.read(2044, 4), 88)
+                if indirect_target is not None:
+                    self.assertEqual(machine.regs[15], 0x1234)
 
     def test_labeled_assembly_round_trips_with_initialized_data_and_virtual_bss(self):
         source = """

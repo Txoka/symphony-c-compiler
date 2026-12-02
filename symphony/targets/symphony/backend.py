@@ -409,7 +409,7 @@ class Backend:
             self.a.emit(isa.cheap_constant(r, offset))
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
 
-    def get(self, v, r):
+    def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
             if source != r:
@@ -424,8 +424,9 @@ class Backend:
             elif definition.op == "local_addr":
                 self.slot_address(self.locals[definition.extra], r)
             return
-        self.slot_address(self.temp_offsets[v])
-        self.a.emit(isa.load(4, r, 7))
+        address = r if use_destination_for_address else ABI.scratch_register
+        self.slot_address(self.temp_offsets[v], address)
+        self.a.emit(isa.load(4, r, address))
 
     def operand_register(self, value, scratch):
         register = self.register_values.get(value)
@@ -531,64 +532,49 @@ class Backend:
         else:
             raise AssertionError(f"unknown intrinsic {name}")
 
-    def place_call_arguments(self, arguments):
-        """Place register arguments and push arguments seven onward right-to-left."""
+    def place_call_arguments(self, arguments, indirect_target=None):
+        """Set up outgoing arguments and the indirect target as parallel moves."""
         register_count = len(ABI.argument_registers)
-        register_arguments = arguments[:register_count]
         stack_arguments = arguments[register_count:]
         for value in reversed(stack_arguments):
-            self.get(value, 1)
-            self.a.emit(isa.push(1))
+            source = self.register_values.get(value)
+            if source is None:
+                # The indirect target has not been installed in flags yet.
+                source = ABI.status_register
+                self.get(value, source, use_destination_for_address=True)
+            self.a.emit(isa.push(source))
 
-        homes = [self.register_values.get(value) for value in register_arguments]
-        # SSA entry parameters may still live in *any* argument register.
-        # Treat them all as simultaneous sources: otherwise materializing an
-        # early argument can overwrite a later one (for example, a tail call
-        # passing ``(b, a)`` when ``a`` and ``b`` reside in r1 and r2).
-        caller_homes = any(
-            home is not None and home in ABI.argument_registers for home in homes
-        )
-        if not caller_homes:
-            for register, value in enumerate(register_arguments, 1):
-                self.get(value, register)
-            return len(stack_arguments)
+        pending = {}
+        for destination, value in zip(ABI.argument_registers, arguments):
+            source = self.register_values.get(value)
+            if source != destination:
+                pending[destination] = (value, source)
+        if indirect_target is not None:
+            pending[ABI.call_target_register] = (
+                indirect_target, self.register_values.get(indirect_target)
+            )
 
-        if all(home is not None for home in homes):
-            pending = [
-                [register, home]
-                for register, home in enumerate(homes, 1)
-                if register != home
-            ]
-            while pending:
-                selected = next(
-                    (
-                        index
-                        for index, (target, _) in enumerate(pending)
-                        if target
-                        not in {
-                            source
-                            for other, source in pending
-                            if other != target
-                        }
-                    ),
-                    None,
-                )
-                if selected is None:
-                    # flags is caller-clobbered and is not an argument register.
-                    self.a.emit(isa.mov(ABI.status_register, pending[0][1]))
-                    pending[0][1] = ABI.status_register
-                    continue
-                target, source = pending.pop(selected)
-                self.a.emit(isa.mov(target, source))
-            return len(stack_arguments)
-
-        # Mixed computed/register arguments need storage so materializing one
-        # cannot overwrite a later caller-register source.
-        for value in register_arguments:
-            self.get(value, 1)
-            self.a.emit(isa.push(1))
-        for register in range(len(register_arguments), 0, -1):
-            self.a.emit(isa.pop(register))
+        while pending:
+            sources = {source for _, source in pending.values()}
+            destination = next((reg for reg in pending if reg not in sources), None)
+            if destination is None:
+                destination, (value, source) = next(iter(pending.items()))
+                if indirect_target is None:
+                    self.a.emit(isa.mov(ABI.status_register, source))
+                    pending[destination] = (value, ABI.status_register)
+                else:
+                    # An indirect call owns flags. Use one temporary stack
+                    # word to break the cycle instead.
+                    self.a.emit(isa.push(source))
+                    pending[destination] = (None, None)
+                continue
+            value, source = pending.pop(destination)
+            if value is None:
+                self.a.emit(isa.pop(destination))
+            elif source is None:
+                self.get(value, destination, use_destination_for_address=True)
+            else:
+                self.a.emit(isa.mov(destination, source))
         return len(stack_arguments)
 
     def discard_stack_arguments(self, count):
@@ -870,10 +856,13 @@ class Backend:
         self.frames[f.name] = (
             frame + 4 * len(saved_registers)
             + (4 if uses_frame else 0) + (4 if saves_link else 0)
-            + (4 if staged_seventh else 0)
         )
         if self.frames[f.name] >= self.target.ram_size:
             raise CompileError(f"{f.name}: stack frame exceeds RAM")
+        if staged_seventh:
+            # Frame setup uses r7 for stack addresses. Keep its incoming value
+            # in caller-clobbered flags until those addresses are established.
+            a.emit(isa.mov(ABI.status_register, ABI.argument_registers[-1]))
         if saves_link:
             a.emit(isa.push(ABI.link_register))
         for register in saved_registers:
@@ -891,10 +880,6 @@ class Backend:
             for instruction in instructions
             if instruction.op == "param"
         }
-        if staged_seventh:
-            # r7 is also the backend address scratch. Preserve its incoming
-            # argument until the other parameter homes have been established.
-            a.emit(isa.push(ABI.argument_registers[-1]))
         # Store every register parameter that needs a frame slot before moving
         # any promoted parameter into its allocated home.  A move such as
         # r1 -> r4 must not destroy the still-unhandled fourth argument.
@@ -911,8 +896,9 @@ class Backend:
                 self.slot_address(self.locals[sym.key])
                 a.emit(isa.store(sym.type.size, 7, r))
 
-        # Resolve the incoming-register permutation in parallel. r7 now carries
-        # an argument, so use caller-clobbered flags to break cycles.
+        # Both scratch registers are caller-clobbered. Use the one that is
+        # not holding the staged seventh argument to break register cycles.
+        move_scratch = ABI.scratch_register if staged_seventh else ABI.status_register
         while register_moves:
             selected = next(
                 (
@@ -928,15 +914,14 @@ class Backend:
                 None,
             )
             if selected is None:
-                a.emit(isa.mov(ABI.status_register, register_moves[0][1]))
-                register_moves[0][1] = ABI.status_register
+                a.emit(isa.mov(move_scratch, register_moves[0][1]))
+                register_moves[0][1] = move_scratch
                 continue
             target, source = register_moves.pop(selected)
             a.emit(isa.mov(target, source))
 
         if staged_seventh:
             sym = f.params[len(ABI.argument_registers) - 1]
-            a.emit(isa.pop(ABI.status_register))
             if sym.key in promoted:
                 self.put(promoted[sym.key].dst, ABI.status_register)
             else:
@@ -1151,11 +1136,9 @@ class Backend:
                     and target.op == "global_addr"
                     and not self.target.pic
                 )
-                if not symbolic:
-                    # Preserve an indirect target before argument placement can
-                    # overwrite its allocated caller-saved register.
-                    self.get(i.args[0], ABI.call_target_register)
-                stack_arguments = self.place_call_arguments(arguments)
+                stack_arguments = self.place_call_arguments(
+                    arguments, None if symbolic else i.args[0]
+                )
                 if symbolic:
                     a.call(target.extra)
                 else:
@@ -1174,9 +1157,7 @@ class Backend:
                     and target.op == "global_addr"
                     and not self.target.pic
                 )
-                if not symbolic:
-                    self.get(i.args[0], ABI.call_target_register)
-                self.place_call_arguments(i.args[1:])
+                self.place_call_arguments(i.args[1:], None if symbolic else i.args[0])
                 if uses_frame:
                     a.emit(isa.mov(14, ABI.frame_pointer))
                     a.emit(isa.pop(ABI.frame_pointer))
@@ -1292,39 +1273,42 @@ class Backend:
             a.branch("jmp", overflow_loop)
             a.label(overflow_loop)
             a.branch("jmp", "_stack_overflow")
-        text_size = len(a.code)
-        for section in ("rodata", "data"):
-            for g in self.module.globals:
-                if g.section != section:
-                    continue
-                a.emit_data(bytes(align_up(len(a.code), g.symbol.type.align) - len(a.code)))
-                a.label(g.symbol.key)
-                a.emit_data(g.data)
-        # Relax branches/calls before assigning addresses to reservations that
-        # live immediately after the serialized image.
-        data_size = len(a.code) - text_size
-        a.relax_controls()
-        text_size = len(a.code) - data_size
-        virtual_end = len(a.code)
+        data = [
+            g for section in ("rodata", "data") for g in self.module.globals
+            if g.section == section
+        ]
         bss = self.bss_globals()
-        if bss:
-            virtual_end = align_up(
-                virtual_end, max(4, max(g.symbol.type.align for g in bss))
-            )
-            a.labels["@bss.start"] = virtual_end
-        for g in bss:
-            virtual_end = align_up(virtual_end, g.symbol.type.align)
-            a.labels[g.symbol.key] = virtual_end
-            virtual_end += len(g.data)
-        if bss:
-            virtual_end = align_up(virtual_end, 4)
-            a.labels["@bss.end"] = virtual_end
-        if self.needs_heap_start():
-            a.labels["__dyn_heap_start"] = virtual_end
-            # PIC images may load at any byte address, so reserve the largest
-            # possible gap introduced by runtime four-byte alignment.
-            virtual_end += 3
-        a.finish()
+        bss_alignment = max((g.symbol.type.align for g in bss), default=4)
+        needs_heap = self.needs_heap_start()
+
+        def static_layout(text_size):
+            labels = {}
+            end = text_size
+            for g in data:
+                end = align_up(end, g.symbol.type.align)
+                labels[g.symbol.key] = end
+                end += len(g.data)
+            if bss:
+                end = align_up(end, max(4, bss_alignment))
+                labels["@bss.start"] = end
+                for g in bss:
+                    end = align_up(end, g.symbol.type.align)
+                    labels[g.symbol.key] = end
+                    end += len(g.data)
+                end = align_up(end, 4)
+                labels["@bss.end"] = end
+            if needs_heap:
+                labels["__dyn_heap_start"] = end
+                # Allow up to three bytes for runtime heap alignment.
+                end += 3
+            return labels, end
+
+        a.finish(lambda text_size: static_layout(text_size)[0])
+        text_size = len(a.code)
+        _, virtual_end = static_layout(text_size)
+        for g in data:
+            a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
+            a.emit_data(g.data)
         for g in self.module.globals:
             for offset, symbol, addend in g.relocations:
                 if symbol not in a.labels:
