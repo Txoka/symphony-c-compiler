@@ -1259,11 +1259,7 @@ class Backend:
         for f in self.module.functions:
             self.function(f)
         if self.needs_stack_overflow:
-            a.label("_stack_overflow")
-            overflow_loop = self.unique()
-            a.branch("jmp", overflow_loop)
-            a.label(overflow_loop)
-            a.branch("jmp", "_stack_overflow")
+            a.trap("_stack_overflow")
         data = [
             g for section in ("rodata", "data") for g in self.module.globals
             if g.section == section
