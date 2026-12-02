@@ -52,7 +52,7 @@
 /* Constants                                                                 */
 /* ========================================================================= */
 
-#define NO_INDEX 0xFFFFFFFFu
+#define NO_INDEX ELEMENT_COUNT
 
 /* ========================================================================= */
 /* Data                                                                      */
@@ -193,7 +193,11 @@ static void draw_column(
     /* HEIGHT/WIDTH is exactly 3/4 for every SCREEN_SETTING. */
     unsigned int value = values[x];
     unsigned int height_quarters = (value << 1) + value;
+#if (ELEMENT_COUNT & (ELEMENT_COUNT - 1u)) == 0
+    struct ColumnState *columns = rendered_columns[buffer];
+#else
     struct ColumnState *columns = buffer ? rendered_columns[1] : rendered_columns[0];
+#endif
     struct ColumnState *cached = &columns[x];
     unsigned int old_height = cached->height_quarters;
 
@@ -205,12 +209,11 @@ static void draw_column(
     cached->height_quarters = height_quarters;
     cached->color = color;
 
-    unsigned int full_rows = height_quarters >> 2;
 #if ANTIALIAS_TOP
     unsigned int covered_rows = (height_quarters + 3u) >> 2;
     unsigned int old_covered_rows = (old_height + 3u) >> 2;
 #else
-    unsigned int covered_rows = full_rows;
+    unsigned int covered_rows = height_quarters >> 2;
     unsigned int old_covered_rows = old_height >> 2;
 #endif
 #if COLOR_BACKGROUND != 0
@@ -219,17 +222,27 @@ static void draw_column(
         old_covered_rows = HEIGHT;
 #endif
 
-    unsigned int *pixels = buffer ? framebuffer[1] : framebuffer[0];
-    unsigned int end = (unsigned int)(pixels + x) + HEIGHT * ROW_BYTES;
+    /* Buffer is 0 or 1. Select the second frame offset without a multiply. */
+    unsigned int frame_offset = (0u - buffer) & (HEIGHT * ROW_BYTES);
+    unsigned int end = (unsigned int)framebuffer[0] + x * 4u
+        + frame_offset + HEIGHT * ROW_BYTES;
     unsigned int top = end - ROW_OFFSET(covered_rows);
 
     /* Clear the rows exposed by a shrinking bar. */
     if (old_covered_rows > covered_rows) {
         unsigned int address = end - ROW_OFFSET(old_covered_rows);
-        do {
-            *(unsigned int *)address = COLOR_BACKGROUND;
-            address += ROW_BYTES;
-        } while (address != top);
+        unsigned int clear_end = top - ROW_OFFSET((old_covered_rows - covered_rows) & 3u);
+        if (address != clear_end) {
+            do {
+                STORE_FOUR_ROWS(address, COLOR_BACKGROUND);
+            } while (address != clear_end);
+        }
+        if (address != top) {
+            do {
+                *(unsigned int *)address = COLOR_BACKGROUND;
+                address += ROW_BYTES;
+            } while (address != top);
+        }
     }
 
 #if ANTIALIAS_TOP
@@ -240,19 +253,12 @@ static void draw_column(
     }
 #endif
 
-    unsigned int tail_end = top + ROW_OFFSET(full_rows & (SOLID_BLOCK_ROWS - 1u));
-    if (top != tail_end) {
-        do {
-            *(unsigned int *)top = color;
-            top += ROW_BYTES;
-        } while (top != tail_end);
-    }
-
-    /* Unroll the solid fill to amortize the loop branch. */
-    if (top != end) {
+    /* A group fits when its final row is strictly before end. */
+    unsigned int bulk_limit = end - (SOLID_BLOCK_ROWS - 1u) * ROW_BYTES;
+    if (top < bulk_limit) {
         do {
             STORE_FOUR_ROWS(top, color);
-#if SOLID_BLOCK_ROWS == 32u
+#if SOLID_BLOCK_ROWS > 4u
             STORE_FOUR_ROWS(top, color);
             STORE_FOUR_ROWS(top, color);
             STORE_FOUR_ROWS(top, color);
@@ -261,6 +267,21 @@ static void draw_column(
             STORE_FOUR_ROWS(top, color);
             STORE_FOUR_ROWS(top, color);
 #endif
+        } while (top < bulk_limit);
+    }
+
+#if SOLID_BLOCK_ROWS > 4u
+    unsigned int group_limit = end - 3u * ROW_BYTES;
+    if (top < group_limit) {
+        do {
+            STORE_FOUR_ROWS(top, color);
+        } while (top < group_limit);
+    }
+#endif
+    if (top != end) {
+        do {
+            *(unsigned int *)top = color;
+            top += ROW_BYTES;
         } while (top != end);
     }
 }
@@ -287,9 +308,7 @@ static unsigned int is_finalized(
     word = index >> 5;
     mask = 1u << (index & 31u);
 
-    return
-        (finalized[word] & mask)
-        != 0u;
+    return finalized[word] & mask;
 }
 
 static unsigned int base_color(
@@ -371,15 +390,23 @@ static void restore_if_visible(
     draw_column(buffer, index, base_color(index));
 }
 
+enum HighlightStyle {
+    SCAN_HIGHLIGHTS,
+    SWAP_HIGHLIGHTS,
+    FINAL_HIGHLIGHTS
+};
+
+static const unsigned int highlight_colors[][2] = {
+    { COLOR_SCAN, COLOR_BOUNDARY },
+    { COLOR_SWAP, COLOR_SWAP },
+    { COLOR_PIVOT, COLOR_SWAP }
+};
+
 static void visualize(
     unsigned int h0,
-    unsigned int c0,
     unsigned int h1,
-    unsigned int c1,
     unsigned int h2,
-    unsigned int c2,
-    unsigned int changed0,
-    unsigned int changed1
+    enum HighlightStyle style
 )
 {
     unsigned int buffer = back_buffer;
@@ -391,20 +418,23 @@ static void visualize(
         previous = previous_highlight[1];
     }
 
-    /* The pending highlights take precedence over a restored base color. */
+    /* Swapped columns already receive their new bars through the highlights. */
     for (unsigned int i = 0u; i < 3u; i += 1u)
         restore_if_visible(buffer, previous[i], h0, h1, h2);
-    restore_if_visible(buffer, changed0, h0, h1, h2);
-    if (changed1 != changed0)
-        restore_if_visible(buffer, changed1, h0, h1, h2);
 
     /* Later highlights have priority when indices overlap. */
-    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
-        draw_column(buffer, h0, c0);
-    if (h1 != NO_INDEX && h1 != h2)
-        draw_column(buffer, h1, c1);
+    if (h0 != NO_INDEX) {
+        if (h0 != h1) {
+            if (h0 != h2)
+                draw_column(buffer, h0, highlight_colors[style][0]);
+        }
+    }
+    if (h1 != NO_INDEX) {
+        if (h1 != h2)
+            draw_column(buffer, h1, highlight_colors[style][1]);
+    }
     if (h2 != NO_INDEX)
-        draw_column(buffer, h2, c2);
+        draw_column(buffer, h2, COLOR_PIVOT);
 
     /*
      * Remember what this particular framebuffer now contains.
@@ -461,16 +491,7 @@ static unsigned int partition(
          * orange = pivot
          */
 
-        visualize(
-            j,
-            COLOR_SCAN,
-            i,
-            COLOR_BOUNDARY,
-            high,
-            COLOR_PIVOT,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(j, i, high, SCAN_HIGHLIGHTS);
         if (values[j] < pivot) {
             if (i != j) {
 
@@ -478,16 +499,7 @@ static unsigned int partition(
                  * Show impending swap.
                  */
 
-                visualize(
-                    i,
-                    COLOR_SWAP,
-                    j,
-                    COLOR_SWAP,
-                    high,
-                    COLOR_PIVOT,
-                    NO_INDEX,
-                    NO_INDEX
-                );
+                visualize(i, j, high, SWAP_HIGHLIGHTS);
                 tmp =
                     values[i];
                 values[i] =
@@ -499,16 +511,7 @@ static unsigned int partition(
                  * Show result of swap.
                  */
 
-                visualize(
-                    i,
-                    COLOR_SWAP,
-                    j,
-                    COLOR_SWAP,
-                    high,
-                    COLOR_PIVOT,
-                    i,
-                    j
-                );
+                visualize(i, j, high, SWAP_HIGHLIGHTS);
             }
 
             i += 1u;
@@ -522,44 +525,17 @@ static unsigned int partition(
      */
 
     if (i != high) {
-        visualize(
-            i,
-            COLOR_SWAP,
-            high,
-            COLOR_SWAP,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(i, high, NO_INDEX, SWAP_HIGHLIGHTS);
         tmp =
             values[i];
         values[i] =
             values[high];
         values[high] =
             tmp;
-        visualize(
-            i,
-            COLOR_PIVOT,
-            high,
-            COLOR_SWAP,
-            NO_INDEX,
-            COLOR_NORMAL,
-            i,
-            high
-        );
+        visualize(i, high, NO_INDEX, FINAL_HIGHLIGHTS);
     }
     else {
-        visualize(
-            high,
-            COLOR_PIVOT,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(high, NO_INDEX, NO_INDEX, FINAL_HIGHLIGHTS);
     }
 
     return i;
