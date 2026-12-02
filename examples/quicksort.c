@@ -69,8 +69,8 @@ struct ColumnState {
 /* Each buffer has its own history. Zero height represents an untouched column. */
 static struct ColumnState rendered_columns[2][ELEMENT_COUNT];
 
-#define FINALIZED_WORD_COUNT ((ELEMENT_COUNT + 31u) / 32u)
-static unsigned int finalized[FINALIZED_WORD_COUNT];
+/* Zero means the normal color. Nonzero entries hold its XOR delta. */
+static unsigned int finalized_color[ELEMENT_COUNT];
 
 /* xorshift32 state shared by the shuffle. */
 static unsigned int rng_state = RANDOM_SEED;
@@ -298,43 +298,17 @@ static void draw_all(unsigned int buffer)
 /* Finalized positions                                                       */
 /* ========================================================================= */
 
-static unsigned int is_finalized(
-    unsigned int index
-)
+static unsigned int base_color(unsigned int index)
 {
-    unsigned int word;
-    unsigned int mask;
-
-    word = index >> 5;
-    mask = 1u << (index & 31u);
-
-    return finalized[word] & mask;
+    return finalized_color[index] ^ COLOR_NORMAL;
 }
 
-static unsigned int base_color(
-    unsigned int index
-)
+static void mark_finalized(unsigned int index)
 {
-    if (is_finalized(index))
-        return COLOR_FINALIZED;
-
-    return COLOR_NORMAL;
-}
-
-static void mark_finalized(
-    unsigned int index
-)
-{
-    unsigned int word;
-    unsigned int mask;
-
-    word = index >> 5;
-    mask = 1u << (index & 31u);
-
-    if ((finalized[word] & mask) != 0u)
+    if (finalized_color[index] != 0u)
         return;
 
-    finalized[word] |= mask;
+    finalized_color[index] = COLOR_FINALIZED ^ COLOR_NORMAL;
 
     /*
      * Keep both framebuffers synchronized. A finalized bar is now part of
@@ -410,11 +384,9 @@ static void visualize(
 )
 {
     unsigned int buffer = back_buffer;
-    unsigned int *pixels = framebuffer[0];
     unsigned int *previous = previous_highlight[0];
 
     if (buffer != 0u) {
-        pixels = framebuffer[1];
         previous = previous_highlight[1];
     }
 
@@ -442,6 +414,7 @@ static void visualize(
      * Present completed buffer.
      */
 
+    unsigned int *pixels = buffer ? framebuffer[1] : framebuffer[0];
     screen(
         1u,
         (unsigned int)
@@ -452,8 +425,7 @@ static void visualize(
      * Swap buffers.
      */
 
-    back_buffer ^=
-        1u;
+    back_buffer = buffer ^ 1u;
 }
 
 /* ========================================================================= */
