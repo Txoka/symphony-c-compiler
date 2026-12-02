@@ -50,7 +50,7 @@ class PresetTests(unittest.TestCase):
                 high = compile_source("int main(void) { return 7; }",
                                       target=Target(isa=isa, preset="assembly",
                                                     load_address=0x10000))
-                self.assertIn("jmp r7  # target: _halt", high.image.assembly)
+                self.assertIn("jmp r7  // target: _halt", high.image.assembly)
 
     def test_exact_u16_boundary_and_fixed_bits(self):
         a = Assembler(Target(isa="dynphony", preset="strict", load_address=0xFFFB))
@@ -96,7 +96,7 @@ class PresetTests(unittest.TestCase):
                                cwd=ROOT, check=True, capture_output=True)
                 output = asm.read_text()
                 self.assertRegex(output, r"(?m)^    j(?:e|ne) [A-Za-z_]\w*$")
-                self.assertIn("# BSS [", output)
+                self.assertIn("// BSS [", output)
                 self.assertIn(".byte", output)
                 flags = ["-mdynphony"] if isa == "dynphony" else []
                 subprocess.run([sys.executable, str(TOOLS / "symphony_as.py"), *flags,

@@ -33,8 +33,8 @@ def render_assembly(image, text_size, control_targets):
         labels[address - target.load_address].append(names[symbol])
 
     lines = [
-        f"# {target.isa.capitalize()} at {target.load_address:#x}",
-        "# Assemble and link at this address. BSS requires zeroed RAM.",
+        f"// {target.isa.capitalize()} at {target.load_address:#x}",
+        "// Assemble and link at this address. BSS requires zeroed RAM.",
         ".text",
         ".globl _start",
     ]
@@ -45,7 +45,7 @@ def render_assembly(image, text_size, control_targets):
         if symbol is not None:
             label = names[symbol]
             if operands[0] in isa.REGISTERS_BY_NAME:
-                comment = f"  # target: {label}"
+                comment = f"  // target: {label}"
             else:
                 operands[0] = label
         arguments = f" {', '.join(operands)}" if operands else ""
@@ -56,7 +56,7 @@ def render_assembly(image, text_size, control_targets):
     cursor = text_size
     image_size = len(image.binary)
     if cursor < image_size:
-        lines.extend(("", "# Static data"))
+        lines.extend(("", "// Static data"))
     for offset in sorted(set(labels) | {image_size}):
         if not text_size <= offset <= image_size:
             continue
@@ -67,9 +67,9 @@ def render_assembly(image, text_size, control_targets):
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
     if "@bss.start" in image.symbols:
         start, end = (image.symbols[key] for key in ("@bss.start", "@bss.end"))
-        lines.append(f"# BSS [{start:#x}, {end:#x})")
+        lines.append(f"// BSS [{start:#x}, {end:#x})")
     for offset in sorted(labels):
         if offset > image_size:
             address = target.load_address + offset
-            lines.extend(f"# {label} = {address:#x}" for label in labels[offset])
+            lines.extend(f"// {label} = {address:#x}" for label in labels[offset])
     return "\n".join(lines) + "\n"

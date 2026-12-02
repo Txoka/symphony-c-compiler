@@ -27,6 +27,8 @@ from symphony.targets.symphony.registers import parse_register, Register
 
 from symphony_obj import ObjectFile, Reloc, Symbol
 
+COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|(?P<comment>//|#)')
+
 COND_JUMP = {
     "je": "je", "jne": "jne", "jb": "jb", "jae": "jae", "jbe": "jbe",
     "ja": "ja", "jl": "jl", "jge": "jge", "jle": "jle", "jg": "jg",
@@ -203,9 +205,10 @@ class Assembler:
 
     @staticmethod
     def split_line(raw):
-        line = raw.split("#", 1)[0].rstrip()
-        line = line.strip()
-        return line
+        for token in COMMENT_OR_STRING.finditer(raw):
+            if token.lastgroup == "comment":
+                return raw[:token.start()].strip()
+        return raw.strip()
 
     def assemble(self, text):
         # Pass 1: compute instruction sizes and section layout, recording
