@@ -34,8 +34,17 @@ class Backend:
         self.private_id += 1
         return f"@backend.{self.private_id}"
 
+    def _order_bss(self, globals_):
+        if self.target.pic:
+            return globals_
+        # A large reservation can consume the whole immediate address range.
+        # Keep small objects ahead of it while preserving each group's order.
+        return sorted(globals_, key=lambda global_: len(global_.data) > 0xFFFF)
+
     def bss_globals(self):
-        return [global_ for global_ in self.module.globals if global_.section == "bss"]
+        return self._order_bss([
+            global_ for global_ in self.module.globals if global_.section == "bss"
+        ])
 
     def bss_size(self, globals_=None):
         size = 0
@@ -98,7 +107,7 @@ class Backend:
         elif self.target.bss_mode == "never":
             section = "data"
         else:
-            bss_size = self.bss_size(candidates)
+            bss_size = self.bss_size(self._order_bss(candidates))
             data_size = sum(len(global_.data) for global_ in candidates)
             eligible = [
                 unroll for unroll, cost in self.clear_plans(bss_size)
