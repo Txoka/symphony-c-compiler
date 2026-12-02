@@ -148,36 +148,6 @@ static unsigned int quarter_color(unsigned int color, unsigned int quarters)
  * pointer, and exposes constant byte offsets directly to the backend. */
 #define ROW_BYTES (WIDTH * 4u)
 
-static unsigned int fill_column(
-    unsigned int address,
-    unsigned int rows,
-    unsigned int color
-)
-{
-    unsigned int groups = rows >> 2;
-    unsigned int tail = rows & 3u;
-
-    if (groups != 0u) {
-        do {
-            *(unsigned int *)address = color;
-            *(unsigned int *)(address + ROW_BYTES) = color;
-            *(unsigned int *)(address + 2u * ROW_BYTES) = color;
-            *(unsigned int *)(address + 3u * ROW_BYTES) = color;
-            address += 4u * ROW_BYTES;
-            groups -= 1u;
-        } while (groups != 0u);
-    }
-
-    if (tail != 0u) {
-        do {
-            *(unsigned int *)address = color;
-            address += ROW_BYTES;
-            tail -= 1u;
-        } while (tail != 0u);
-    }
-    return address;
-}
-
 static void draw_column(
     unsigned int *buffer,
     unsigned int x,
@@ -193,17 +163,49 @@ static void draw_column(
 
 #if ANTIALIAS_TOP
     unsigned int quarters = height_quarters & 3u;
-    if (quarters != 0u) {
-        address = fill_column(address, black_rows - 1u, COLOR_BACKGROUND);
-        *(unsigned int *)address = quarter_color(color, quarters);
-        address += ROW_BYTES;
-    } else
+    if (quarters != 0u)
+        black_rows -= 1u;
 #endif
-    {
-        address = fill_column(address, black_rows, COLOR_BACKGROUND);
-    }
 
-    fill_column(address, full_rows, color);
+    unsigned int rows = black_rows;
+    unsigned int pixel = COLOR_BACKGROUND;
+    /* Fill the background and solid spans with one cursor. */
+    for (unsigned int span = 0u; span < 2u; span += 1u) {
+        unsigned int groups = rows >> 2;
+        if (groups != 0u) {
+            do {
+                *(unsigned int *)address = pixel;
+                address += ROW_BYTES;
+                *(unsigned int *)address = pixel;
+                address += ROW_BYTES;
+                *(unsigned int *)address = pixel;
+                address += ROW_BYTES;
+                *(unsigned int *)address = pixel;
+                address += ROW_BYTES;
+                groups -= 1u;
+            } while (groups != 0u);
+        }
+
+        unsigned int tail = rows & 3u;
+        if (tail != 0u) {
+            do {
+                *(unsigned int *)address = pixel;
+                address += ROW_BYTES;
+                tail -= 1u;
+            } while (tail != 0u);
+        }
+
+        if (span == 0u) {
+#if ANTIALIAS_TOP
+            if (quarters != 0u) {
+                *(unsigned int *)address = quarter_color(color, quarters);
+                address += ROW_BYTES;
+            }
+#endif
+            rows = full_rows;
+            pixel = color;
+        }
+    }
 }
 
 static void draw_all(
