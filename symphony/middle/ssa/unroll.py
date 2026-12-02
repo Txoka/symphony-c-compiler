@@ -166,30 +166,29 @@ def _unroll_one(function, iteration_limit):
         preheader_block.instructions.extend(expanded)
         preheader_block.instructions.append(Instruction("jump", extra=exit_label))
 
-        replacements = {phi.dst: current[phi.dst] for phi in phis}
+        replacements = {**final_map, **current}
         surviving = []
         for block in function.blocks:
             if block.label in loop.blocks:
                 continue
             items = []
             for item in block.instructions:
-                args = tuple(
-                    replacements.get(value, final_map.get(value, value))
-                    for value in item.args
-                )
+                args = tuple(replacements.get(value, value) for value in item.args)
                 extra = item.extra
                 if item.op == "phi":
-                    extra = tuple(
-                        (source, value)
-                        for source, value in item.extra
+                    arms = [
+                        (source, value) for source, value in item.extra
                         if source not in loop.blocks
-                    ) + tuple(
-                        (
-                            preheader,
-                            replacements.get(value, final_map.get(value, value)),
-                        )
-                        for source, value in item.extra
+                    ]
+                    arms.extend(
+                        (preheader, value) for source, value in item.extra
                         if source == exit_source
+                    )
+                    # A preserved predecessor can still carry a value
+                    # defined inside the removed loop.
+                    extra = tuple(
+                        (source, replacements.get(value, value))
+                        for source, value in arms
                     )
                 items.append(Instruction(item.op, item.dst, args, item.type, extra))
             surviving.append(BasicBlock(block.label, items))

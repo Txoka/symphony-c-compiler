@@ -3,14 +3,11 @@
 A true SSA-preserving clone: the callee's blocks (each already valid SSA) are
 copied into the caller with every value id and block label remapped through
 fresh maps, so the clone is itself valid SSA without any destruct/construct
-round trip. A callee parameter never gets an SSA value of its own here (see
-``construct.py``: parameters are deliberately excluded from mem2reg
-promotion, so a callee's body already reads them via ``local_addr``+``load``
-against its own memory-form parameter locals) -- inlining preserves that
-shape exactly: the caller gets a fresh copy of the callee's parameter locals,
-each initialized with a ``store`` of the matching call argument, and the rest
-of the clone is spliced in unchanged. This sidesteps ever needing to
-re-promote anything after the splice.
+round trip. A promoted callee parameter maps to its matching call argument.
+For parameters still represented by a memory slot, the caller gets a fresh
+copy of the callee's parameter local initialized with a store of the matching
+call argument. The rest of the clone is spliced in unchanged, so there is no
+need to run SSA construction after the splice.
 
 Each cloned ``return`` becomes a ``jump`` to a fresh continuation block, and
 a ``copy`` of the returned value into the original call's ``dst`` (when
