@@ -55,11 +55,12 @@ class PresetTests(unittest.TestCase):
                 self.assertIn("jmp r7  // target: _halt", high.image.assembly)
 
     def test_exact_u16_boundary_and_fixed_bits(self):
-        a = Assembler(Target(isa="dynphony", preset="strict", load_address=0xFFFB))
+        a = Assembler(Target(isa="dynphony", preset="strict", load_address=0xFFFA))
         a.branch("je", "limit")
+        a.emit(bytes(1))
         a.label("limit")
         a.finish()
-        self.assertEqual(a.code, bytes.fromhex("51 0f ff ff"))
+        self.assertEqual(a.code, bytes.fromhex("51 0f ff ff 00"))
 
         target = Target(preset="strict")
         for raw in ("49 0f 07 00", "51 01 00 04", "2a 12 00 00",

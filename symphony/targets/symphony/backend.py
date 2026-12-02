@@ -429,6 +429,9 @@ class Backend:
         self.a.emit(isa.load(4, r, address))
 
     def operand_register(self, value, scratch):
+        definition = self.rematerialized.get(value)
+        if definition is not None and definition.op == "const" and definition.extra == 0:
+            return 0
         register = self.register_values.get(value)
         if register is None:
             self.get(value, scratch)
@@ -632,10 +635,10 @@ class Backend:
             )
         )
         self.a.branch(jumps[op], yes)
-        self.a.emit(isa.constant(1, 0))
+        self.a.emit(isa.mov(1, 0))
         self.a.branch("jmp", end)
         self.a.label(yes)
-        self.a.emit(isa.constant(1, 1))
+        self.a.emit(isa.mov(1, 1, True))
         self.a.label(end)
 
     @staticmethod
@@ -1019,8 +1022,8 @@ class Backend:
                     self.normalize(result_register, i.type)
             elif op == "load":
                 result_register = self.register_values.get(i.dst, 1)
-                self.get(i.args[0], result_register)
-                a.emit(isa.load(i.type.size, result_register, result_register))
+                address_register = self.operand_register(i.args[0], result_register)
+                a.emit(isa.load(i.type.size, result_register, address_register))
                 self.normalize(result_register, i.type)
             elif op == "store":
                 address_register, value_register = self.operand_registers(*i.args)
@@ -1093,23 +1096,11 @@ class Backend:
                     a.call(helper)
                 else:
                     result_register = self.register_values.get(i.dst, 1)
-                    commutative = i.extra in ("+", "&", "|", "^")
-                    if (
-                        immediate is None
-                        and commutative
-                        and self.register_values.get(right) == result_register
-                    ):
-                        left, right = right, left
-                    preserve_right = (
-                        immediate is None
-                        and left != right
-                        and self.register_values.get(right) == result_register
-                    )
-                    if preserve_right:
-                        self.get(right, 2)
-                    self.get(left, result_register)
-                    if immediate is None and not preserve_right:
-                        self.get(right, 2)
+                    if immediate is None:
+                        left_register, right_operand = self.operand_registers(left, right)
+                    else:
+                        left_register = self.operand_register(left, 1)
+                        right_operand = immediate
                     name = {
                         "+": "add",
                         "-": "sub",
@@ -1123,8 +1114,8 @@ class Backend:
                         isa.alu(
                             name,
                             result_register,
-                            result_register,
-                            immediate if immediate is not None else 2,
+                            left_register,
+                            right_operand,
                             immediate is not None,
                         )
                     )

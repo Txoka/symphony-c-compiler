@@ -187,4 +187,6 @@ def cheap_constant(r, value):
     magnitude = (-value) & 0xFFFFFFFF
     if magnitude <= 0xFFFF:
         return alu("sub", r, 0, magnitude, True)
+    if value & 0xFFFF == 0:
+        return mov(r, value >> 16, True) + alu("lsl", r, r, 16, True)
     return constant(r, value)

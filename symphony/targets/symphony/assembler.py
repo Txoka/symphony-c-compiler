@@ -1,7 +1,7 @@
 """Symbolic Symphony-family assembly, relocation, and layout relaxation."""
 
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ...middle.model import CompileError
 from . import isa
@@ -109,6 +109,32 @@ class Assembler:
         self.address(ABI.call_target_register, label)
         self.call_register(ABI.call_target_register)
 
+    def _fold_branch_pairs(self):
+        """Invert a conditional skip over an otherwise unreachable jump."""
+        inverse = {
+            "je": "jne", "jne": "je", "jb": "jae", "jae": "jb",
+            "jbe": "ja", "ja": "jbe", "jl": "jge", "jge": "jl",
+            "jle": "jg", "jg": "jle",
+        }
+        entries = set(self.labels.values())
+        removed = set()
+        for index in range(len(self.fixups) - 1):
+            branch, jump = self.fixups[index:index + 2]
+            if (
+                branch.kind != "branch" or branch.op not in inverse
+                or jump.kind != "branch" or jump.op != "jmp"
+                or branch.offset + branch.size != jump.offset
+                or jump.offset in entries
+                or self.labels.get(branch.label) != jump.offset + jump.size
+            ):
+                continue
+            target = self.labels.get(jump.label)
+            if target is None or target == branch.offset or self.target.load_address + target > 0xFFFF:
+                continue
+            self.fixups[index] = replace(branch, op=inverse[branch.op], label=jump.label)
+            removed.add(jump.offset)
+        return removed
+
     def finish(self, data_symbols=None):
         """Resolve code and static addresses together with the final text size."""
         load_address = 0 if self.target.pic else self.target.load_address
@@ -118,7 +144,20 @@ class Assembler:
             "call": 12 if self.target.fixed_instruction_width else 10,
         }
         offsets = [fixup.offset for fixup in self.fixups]
+        # Keep a back-edge landing pad distinct from its successor. The
+        # emulator treats a branch to its own address as a halt.
+        backedge_entries = {
+            self.labels[fixup.label] for fixup in self.fixups
+            if fixup.kind == "branch" and fixup.label in self.labels
+            and self.labels[fixup.label] < fixup.offset
+        }
+        fallthrough = self._fold_branch_pairs() | {
+            fixup.offset for fixup in self.fixups
+            if fixup.kind == "branch" and fixup.offset not in backedge_entries
+            and self.labels.get(fixup.label) == fixup.offset + fixup.size
+        }
         sizes = [
+            0 if fixup.offset in fallthrough else
             fixup.size if self.target.pic else short_sizes[fixup.kind]
             for fixup in self.fixups
         ]
@@ -141,7 +180,7 @@ class Assembler:
                 if fixup.label not in labels:
                     raise CompileError(f"undefined symbol: {fixup.label}")
                 target = load_address + labels[fixup.label] + fixup.addend
-                if not 0 <= target <= 0xFFFF and sizes[index] != fixup.size:
+                if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != fixup.size:
                     sizes[index] = fixup.size
                     changed = True
             if not changed:
@@ -153,7 +192,9 @@ class Assembler:
             rebuilt.extend(self.code[cursor:fixup.offset])
             target = load_address + labels[fixup.label] + fixup.addend
             immediate = size == short_sizes[fixup.kind] and 0 <= target <= 0xFFFF
-            if fixup.kind == "address":
+            if size == 0:
+                encoded = b""
+            elif fixup.kind == "address":
                 encoded = (
                     isa.mov(fixup.register, target, True) if immediate
                     else isa.constant(fixup.register, target)
