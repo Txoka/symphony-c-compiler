@@ -232,6 +232,28 @@ class ExecutionTests(unittest.TestCase):
         run("int main(void){int a=0,b=0; return (a=3,b=a+4,b);}", 7)
         run("int main(void){int *p=0; return p && *p;}", 0)
 
+    def test_branch_only_logical_expressions_short_circuit(self):
+        image = compile_source(
+            """
+            int main(void) {
+                if (!(input() && (input() || input())))
+                    output(7);
+                output(input());
+                return 0;
+            }
+            """
+        ).image
+        for inputs, expected in (
+            ((0, 11, 12, 13), [7, 11]),
+            ((1, 2, 12, 13), [12]),
+            ((1, 0, 3, 13), [13]),
+            ((1, 0, 0, 13), [7, 13]),
+        ):
+            with self.subTest(inputs=inputs):
+                machine = Machine(image.binary, inputs=inputs)
+                self.assertEqual(machine.run(image.symbols["_halt"]), 0)
+                self.assertEqual(machine.outputs, expected)
+
     def test_recursion_and_nested_calls(self):
         run(
             """int add(int a,int b){return a+b;}
