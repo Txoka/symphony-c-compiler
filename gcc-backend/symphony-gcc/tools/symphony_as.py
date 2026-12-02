@@ -94,6 +94,16 @@ def parse_mem_operand(tok):
     return parse_register(m.group(1))
 
 
+def parse_persistent_address(tok):
+    tok = tok.strip()
+    if tok.startswith("[") and tok.endswith("]"):
+        tok = tok[1:-1].strip()
+    try:
+        return parse_register_operand(tok), False
+    except ValueError:
+        return int(tok, 0), True
+
+
 def _parse_asm_string(rest):
     """Parse a GNU-as `.ascii "..."` operand (the only operand form GCC's
     own string-literal output ever emits for this target -- no multi-
@@ -262,6 +272,12 @@ class Assembler:
         mnem = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
         operands = [o.strip() for o in rest.split(",")] if rest else []
+        mnem = {
+            "in": "input",
+            "out": "output",
+            "pload": "persistent_load",
+            "pstore": "persistent_store",
+        }.get(mnem, mnem)
         return mnem, operands
 
     def _handle_directive(self, line, offsets, parsed_lines):
@@ -463,10 +479,10 @@ class Assembler:
         if mnem == "screen":
             _, value = operands
             return len(isa.screen(0, Register.ZR, False)) if self._is_register(value) else len(isa.screen(0, 0, True))
-        if mnem == "persistent_load":
-            return len(isa.persistent_load(Register.ZR, Register.ZR))
-        if mnem == "persistent_store":
-            return len(isa.persistent_store(Register.ZR, Register.ZR))
+        if mnem in ("persistent_load", "persistent_store"):
+            address = operands[1] if mnem == "persistent_load" else operands[0]
+            _, immediate = parse_persistent_address(address)
+            return len(isa.persistent_load(Register.ZR, 0, immediate))
         if mnem == "link_return":
             return len(isa.link_return())
         if mnem == "link_call":
@@ -628,14 +644,16 @@ class Assembler:
 
         if mnem == "persistent_load":
             d, address = operands
+            value, immediate = parse_persistent_address(address)
             return self._enc(isa.persistent_load(
-                parse_register_operand(d), parse_register_operand(address)
+                parse_register_operand(d), value, immediate
             ))
 
         if mnem == "persistent_store":
             address, value = operands
+            target, immediate = parse_persistent_address(address)
             return self._enc(isa.persistent_store(
-                parse_register_operand(address), parse_register_operand(value)
+                target, parse_register_operand(value), immediate
             ))
 
         if mnem == "counter":

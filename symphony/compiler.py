@@ -39,6 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .targets.symphony import generate, Target
+from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
 from .middle.ssa.optimizations import enabled as optimization_enabled
 
@@ -355,15 +356,7 @@ class Compiler:
                 simplify_control_flow(function)
                 verify(function)
             remove_unreachable_symbols(candidate)
-            candidate_image = _finalize_module(candidate, self.target)
-            if not optimization_enabled("unroll_no_code_growth"):
-                ir, image = candidate, candidate_image
-            else:
-                baseline_image = _finalize_module(ir, self.target)
-                if len(candidate_image.binary) <= len(baseline_image.binary):
-                    ir, image = candidate, candidate_image
-                else:
-                    image = baseline_image
+            ir, image = _select_unrolled_image(ir, candidate, self.target)
         else:
             image = _finalize_module(ir, self.target)
         return Compilation(
@@ -382,6 +375,24 @@ def compile_sources(sources, target=None, include_dirs=(), defines=()):
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
     return Compiler(frontend, target).compile_project(sources)
+
+
+def _select_unrolled_image(baseline, candidate, target):
+    if not optimization_enabled("unroll_no_code_growth"):
+        return candidate, _finalize_module(candidate, target)
+
+    try:
+        candidate_image = _finalize_module(candidate, target)
+    except ConditionalBranchRangeError:
+        # Optional unrolling can move an otherwise reachable label beyond U16.
+        return baseline, _finalize_module(baseline, target)
+    try:
+        baseline_image = _finalize_module(baseline, target)
+    except ConditionalBranchRangeError:
+        return candidate, candidate_image
+    if len(candidate_image.binary) <= len(baseline_image.binary):
+        return candidate, candidate_image
+    return baseline, baseline_image
 
 
 def _finalize_module(module, target):

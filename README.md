@@ -43,6 +43,32 @@ two first-class commands:
 Both accept `--target symphony` or `--target dynphony` explicitly. If
 `pycparser` is already installed, `python -m symphony` behaves like `scc`.
 
+Choose the output with `--preset`. `normal` is the default and uses the
+existing extended ISA. `strict` emits a binary restricted to the stock
+Symphony instruction forms. With `--target dynphony` it uses compact encodings
+of those same forms. Both strict presets require a fixed load address and report
+an error if a conditional jump's destination exceeds `0xffff`. Unconditional
+jumps and calls can still reach higher addresses through a register.
+
+`assembly` uses strict lowering and writes `a.asm` by default. Direct jumps
+use labels. A known target of a long register jump appears in a comment beside
+that jump. The assembly preset implies `--bss=assume-zeroed`: zero-initialized
+static objects have reserved addresses, and startup assumes their RAM is zero.
+Initialized data is emitted as `.byte` directives.
+
+Reassemble using the repository's Symphony assembler and linker:
+
+```sh
+scc examples/demo.c --preset assembly -o demo.asm
+python gcc-backend/symphony-gcc/tools/symphony_as.py -o demo.o demo.asm
+python gcc-backend/symphony-gcc/tools/symphony_ld.py -o demo.bin demo.o
+```
+
+For Dynphony, pass `-mdynphony` to the assembler. For a nonzero load address,
+pass the same `--load-address` to the linker as to the compiler. To get the
+same bytes directly from the compiler, use `--preset strict --bss=assume-zeroed`
+with the same target and load address.
+
 For long emulator runs, display live host-side instruction throughput and raise
 the safety limit as needed:
 

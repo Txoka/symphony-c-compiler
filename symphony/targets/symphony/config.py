@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 
 from ...middle.model import CompileError
 
+PRESETS = ("normal", "strict", "assembly")
+
 
 @dataclass(frozen=True)
 class Target:
@@ -11,10 +13,28 @@ class Target:
     persistent_size: int = 0
     load_address: int = 0
     pic: bool = False
-    bss_mode: str = "auto"
+    bss_mode: str | None = None
     isa: str = "symphony"
+    preset: str = "normal"
+
+    def __post_init__(self):
+        if self.bss_mode is None:
+            mode = "assume-zeroed" if self.preset == "assembly" else "auto"
+            object.__setattr__(self, "bss_mode", mode)
+
+    @property
+    def strict_isa(self):
+        return self.preset in ("strict", "assembly")
 
     def validate(self):
+        if self.preset not in PRESETS:
+            raise CompileError(f"unknown preset: {self.preset}")
+        if self.strict_isa and self.pic:
+            raise CompileError(
+                f"--preset {self.preset} requires a fixed address; --pic is unsupported"
+            )
+        if self.preset == "assembly" and self.bss_mode != "assume-zeroed":
+            raise CompileError("--preset assembly requires --bss=assume-zeroed")
         for name, size in (
             ("RAM", self.ram_size),
             ("persistent memory", self.persistent_size),
@@ -45,10 +65,14 @@ class Image:
     symbols: dict
     target: Target
     frames: dict
+    assembly: str | None = None
 
     def metadata(self):
+        target = asdict(self.target)
+        if self.target.preset == "normal":
+            del target["preset"]
         return {
-            "target": asdict(self.target),
+            "target": target,
             "image_size": len(self.binary),
             "symbols": self.symbols,
             "frame_sizes": self.frames,
