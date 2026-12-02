@@ -61,6 +61,14 @@
 static unsigned int values[ELEMENT_COUNT];
 static unsigned int framebuffer[2][PIXEL_COUNT];
 
+struct ColumnState {
+    unsigned int height_quarters;
+    unsigned int color;
+};
+
+/* Each buffer has its own history. Zero height represents an untouched column. */
+static struct ColumnState rendered_columns[2][ELEMENT_COUNT];
+
 #define FINALIZED_WORD_COUNT ((ELEMENT_COUNT + 31u) / 32u)
 static unsigned int finalized[FINALIZED_WORD_COUNT];
 
@@ -148,8 +156,36 @@ static unsigned int quarter_color(unsigned int color, unsigned int quarters)
  * pointer, and exposes constant byte offsets directly to the backend. */
 #define ROW_BYTES (WIDTH * 4u)
 
+/* Power-of-two strides lower to shifts. Precompute other strides once
+ * to avoid software multiplication in every column draw. */
+#if (ROW_BYTES & (ROW_BYTES - 1u)) != 0
+static unsigned int row_offsets[HEIGHT + 1u];
+#define ROW_OFFSET(rows) (row_offsets[(rows)])
+#else
+#define ROW_OFFSET(rows) ((rows) * ROW_BYTES)
+#endif
+
+#if HEIGHT >= 128u
+#define SOLID_BLOCK_ROWS 32u
+#else
+#define SOLID_BLOCK_ROWS 4u
+#endif
+
+/* Keep the address advancing through the unrolled fill. */
+#define STORE_FOUR_ROWS(address, color) \
+    do { \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+    } while (0)
+
 static void draw_column(
-    unsigned int *buffer,
+    unsigned int buffer,
     unsigned int x,
     unsigned int color
 )
@@ -157,72 +193,84 @@ static void draw_column(
     /* HEIGHT/WIDTH is exactly 3/4 for every SCREEN_SETTING. */
     unsigned int value = values[x];
     unsigned int height_quarters = (value << 1) + value;
+    struct ColumnState *columns = buffer ? rendered_columns[1] : rendered_columns[0];
+    struct ColumnState *cached = &columns[x];
+    unsigned int old_height = cached->height_quarters;
+
+    if (old_height == height_quarters) {
+        if (cached->color == color)
+            return;
+    }
+
+    cached->height_quarters = height_quarters;
+    cached->color = color;
+
     unsigned int full_rows = height_quarters >> 2;
-    unsigned int black_rows = HEIGHT - full_rows;
-    unsigned int address = (unsigned int)(buffer + x);
+#if ANTIALIAS_TOP
+    unsigned int covered_rows = (height_quarters + 3u) >> 2;
+    unsigned int old_covered_rows = (old_height + 3u) >> 2;
+#else
+    unsigned int covered_rows = full_rows;
+    unsigned int old_covered_rows = old_height >> 2;
+#endif
+#if COLOR_BACKGROUND != 0
+    /* Untouched columns need a full background fill for nonblack backgrounds. */
+    if (old_height == 0u)
+        old_covered_rows = HEIGHT;
+#endif
+
+    unsigned int *pixels = buffer ? framebuffer[1] : framebuffer[0];
+    unsigned int end = (unsigned int)(pixels + x) + HEIGHT * ROW_BYTES;
+    unsigned int top = end - ROW_OFFSET(covered_rows);
+
+    /* Clear the rows exposed by a shrinking bar. */
+    if (old_covered_rows > covered_rows) {
+        unsigned int address = end - ROW_OFFSET(old_covered_rows);
+        do {
+            *(unsigned int *)address = COLOR_BACKGROUND;
+            address += ROW_BYTES;
+        } while (address != top);
+    }
 
 #if ANTIALIAS_TOP
     unsigned int quarters = height_quarters & 3u;
-    if (quarters != 0u)
-        black_rows -= 1u;
+    if (quarters != 0u) {
+        *(unsigned int *)top = quarter_color(color, quarters);
+        top += ROW_BYTES;
+    }
 #endif
 
-    unsigned int rows = black_rows;
-    unsigned int pixel = COLOR_BACKGROUND;
-    /* Fill the background and solid spans with one cursor. */
-    for (unsigned int span = 0u; span < 2u; span += 1u) {
-        unsigned int groups = rows >> 2;
-        if (groups != 0u) {
-            do {
-                *(unsigned int *)address = pixel;
-                address += ROW_BYTES;
-                *(unsigned int *)address = pixel;
-                address += ROW_BYTES;
-                *(unsigned int *)address = pixel;
-                address += ROW_BYTES;
-                *(unsigned int *)address = pixel;
-                address += ROW_BYTES;
-                groups -= 1u;
-            } while (groups != 0u);
-        }
+    unsigned int tail_end = top + ROW_OFFSET(full_rows & (SOLID_BLOCK_ROWS - 1u));
+    if (top != tail_end) {
+        do {
+            *(unsigned int *)top = color;
+            top += ROW_BYTES;
+        } while (top != tail_end);
+    }
 
-        unsigned int tail = rows & 3u;
-        if (tail != 0u) {
-            do {
-                *(unsigned int *)address = pixel;
-                address += ROW_BYTES;
-                tail -= 1u;
-            } while (tail != 0u);
-        }
-
-        if (span == 0u) {
-#if ANTIALIAS_TOP
-            if (quarters != 0u) {
-                *(unsigned int *)address = quarter_color(color, quarters);
-                address += ROW_BYTES;
-            }
+    /* Unroll the solid fill to amortize the loop branch. */
+    if (top != end) {
+        do {
+            STORE_FOUR_ROWS(top, color);
+#if SOLID_BLOCK_ROWS == 32u
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
 #endif
-            rows = full_rows;
-            pixel = color;
-        }
+        } while (top != end);
     }
 }
 
-static void draw_all(
-    unsigned int *buffer
-)
+#undef STORE_FOUR_ROWS
+
+static void draw_all(unsigned int buffer)
 {
-    unsigned int x;
-    x =
-        0u;
-    while (x < ELEMENT_COUNT) {
-        draw_column(
-            buffer,
-            x,
-            COLOR_NORMAL
-        );
-        x += 1u;
-    }
+    for (unsigned int x = 0u; x < ELEMENT_COUNT; x += 1u)
+        draw_column(buffer, x, COLOR_NORMAL);
 }
 
 /* ========================================================================= */
@@ -274,13 +322,13 @@ static void mark_finalized(
      * the persistent base image, not a temporary highlight.
      */
     draw_column(
-        framebuffer[0],
+        0u,
         index,
         COLOR_FINALIZED
     );
 
     draw_column(
-        framebuffer[1],
+        1u,
         index,
         COLOR_FINALIZED
     );
@@ -303,42 +351,24 @@ static unsigned int previous_highlight[2][3];
 /* Visualization                                                             */
 /* ========================================================================= */
 
-static void clear_previous_highlights(
-    const unsigned int *previous,
-    unsigned int *pixels
-)
-{
-    unsigned int i;
-    unsigned int x;
-    i =
-        0u;
-    while (i < 3u) {
-        x = previous[i];
-        if (x != NO_INDEX) {
-            draw_column(
-                pixels,
-                x,
-                base_color(x)
-            );
-        }
-
-        i += 1u;
-    }
-}
-
-static void draw_highlight(
-    unsigned int *pixels,
+static void restore_if_visible(
+    unsigned int buffer,
     unsigned int index,
-    unsigned int color
+    unsigned int h0,
+    unsigned int h1,
+    unsigned int h2
 )
 {
     if (index == NO_INDEX)
         return;
-    draw_column(
-        pixels,
-        index,
-        color
-    );
+    if (index == h0)
+        return;
+    if (index == h1)
+        return;
+    if (index == h2)
+        return;
+
+    draw_column(buffer, index, base_color(index));
 }
 
 static void visualize(
@@ -361,76 +391,20 @@ static void visualize(
         previous = previous_highlight[1];
     }
 
-    /*
-     * Remove highlights left over from the previous time this buffer
-     * was displayed.
-     */
+    /* The pending highlights take precedence over a restored base color. */
+    for (unsigned int i = 0u; i < 3u; i += 1u)
+        restore_if_visible(buffer, previous[i], h0, h1, h2);
+    restore_if_visible(buffer, changed0, h0, h1, h2);
+    if (changed1 != changed0)
+        restore_if_visible(buffer, changed1, h0, h1, h2);
 
-    clear_previous_highlights(previous, pixels);
-
-    /*
-     * Synchronize columns whose values changed.
-     */
-
-    if (changed0 != NO_INDEX) {
-        draw_column(
-            pixels,
-            changed0,
-            base_color(changed0)
-        );
-    }
-
-    if (
-        changed1 != NO_INDEX
-        &&
-        changed1 != changed0
-    ) {
-        draw_column(
-            pixels,
-            changed1,
-            base_color(changed1)
-        );
-    }
-
-    /*
-     * Draw current highlights.
-     *
-     * Later highlights have priority when indices overlap.
-     */
-
-    if (
-        h0 != NO_INDEX
-        &&
-        h0 != h1
-        &&
-        h0 != h2
-    ) {
-        draw_highlight(
-            pixels,
-            h0,
-            c0
-        );
-    }
-
-    if (
-        h1 != NO_INDEX
-        &&
-        h1 != h2
-    ) {
-        draw_highlight(
-            pixels,
-            h1,
-            c1
-        );
-    }
-
-    if (h2 != NO_INDEX) {
-        draw_highlight(
-            pixels,
-            h2,
-            c2
-        );
-    }
+    /* Later highlights have priority when indices overlap. */
+    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
+        draw_column(buffer, h0, c0);
+    if (h1 != NO_INDEX && h1 != h2)
+        draw_column(buffer, h1, c1);
+    if (h2 != NO_INDEX)
+        draw_column(buffer, h2, c2);
 
     /*
      * Remember what this particular framebuffer now contains.
@@ -702,12 +676,13 @@ static void completion_green(void)
      * At this point quicksort has finalized every position. Draw one complete
      * green frame into the hidden buffer, then present it.
      */
-    pixels = back_buffer ? framebuffer[1] : framebuffer[0];
+    unsigned int buffer = back_buffer;
+    pixels = buffer ? framebuffer[1] : framebuffer[0];
     x = 0u;
 
     while (x < ELEMENT_COUNT) {
         draw_column(
-            pixels,
+            buffer,
             x,
             COLOR_COMPLETE
         );
@@ -733,18 +708,22 @@ int main(void)
     initialize_values();
     shuffle_values();
 
+#if (ROW_BYTES & (ROW_BYTES - 1u)) != 0
+    unsigned int offset = 0u;
+    for (unsigned int row = 0u; row <= HEIGHT; row += 1u) {
+        row_offsets[row] = offset;
+        offset += ROW_BYTES;
+    }
+#endif
+
     /*
      * Both buffers start from the exact same shuffled array.
      *
      * Every bar is white.
      */
 
-    draw_all(
-        framebuffer[0]
-    );
-    draw_all(
-        framebuffer[1]
-    );
+    draw_all(0u);
+    draw_all(1u);
 
     /*
      * Neither buffer initially contains highlights.
