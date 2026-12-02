@@ -64,123 +64,8 @@ static unsigned int framebuffer[2][PIXEL_COUNT];
 #define FINALIZED_WORD_COUNT ((ELEMENT_COUNT + 31u) / 32u)
 static unsigned int finalized[FINALIZED_WORD_COUNT];
 
-/* ========================================================================= */
-/* Anti-aliasing lookup tables                                               */
-/* ========================================================================= */
-
-#if ANTIALIAS_TOP
-static unsigned int aa_normal[256];
-static unsigned int aa_scan[256];
-static unsigned int aa_boundary[256];
-static unsigned int aa_pivot[256];
-static unsigned int aa_swap[256];
-
-static unsigned int scale_color(
-    unsigned int color,
-    unsigned int coverage
-)
-{
-    unsigned int r;
-    unsigned int g;
-    unsigned int b;
-    r =
-        ((color >> 24) & 255u)
-        * coverage
-        >> 8;
-    g =
-        ((color >> 16) & 255u)
-        * coverage
-        >> 8;
-    b =
-        ((color >> 8) & 255u)
-        * coverage
-        >> 8;
-    return
-          (r << 24)
-        | (g << 16)
-        | (b << 8);
-}
-
-static void initialize_aa_table(
-    unsigned int *table,
-    unsigned int color
-)
-{
-    unsigned int i;
-    i = 0u;
-    while (i < 256u) {
-        table[i] =
-            scale_color(
-                color,
-                i
-            );
-        i += 1u;
-    }
-}
-
-static void initialize_aa(void)
-{
-    initialize_aa_table(
-        aa_normal,
-        COLOR_NORMAL
-    );
-    initialize_aa_table(
-        aa_scan,
-        COLOR_SCAN
-    );
-    initialize_aa_table(
-        aa_boundary,
-        COLOR_BOUNDARY
-    );
-    initialize_aa_table(
-        aa_pivot,
-        COLOR_PIVOT
-    );
-    initialize_aa_table(
-        aa_swap,
-        COLOR_SWAP
-    );
-}
-
-static unsigned int partial_color(
-    unsigned int color,
-    unsigned int coverage
-)
-{
-    if (color == COLOR_NORMAL)
-        return aa_normal[coverage];
-    if (color == COLOR_SCAN)
-        return aa_scan[coverage];
-    if (color == COLOR_BOUNDARY)
-        return aa_boundary[coverage];
-    if (color == COLOR_PIVOT)
-        return aa_pivot[coverage];
-    if (color == COLOR_SWAP)
-        return aa_swap[coverage];
-    return scale_color(
-        color,
-        coverage
-    );
-}
-
-#endif
-
-/* ========================================================================= */
-/* RNG                                                                       */
-/* ========================================================================= */
-
+/* xorshift32 state shared by the shuffle. */
 static unsigned int rng_state = RANDOM_SEED;
-
-static unsigned int xorshift32(void)
-{
-    unsigned int x;
-    x = rng_state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    rng_state = x;
-    return x;
-}
 
 /* ========================================================================= */
 /* Array initialization                                                      */
@@ -199,28 +84,99 @@ static void initialize_values(void)
 
 static void shuffle_values(void)
 {
-    unsigned int i;
-    unsigned int j;
-    unsigned int tmp;
-    i =
-        ELEMENT_COUNT - 1u;
-    while (i > 0u) {
-        j =
-            xorshift32()
-            % (i + 1u);
-        tmp =
-            values[i];
-        values[i] =
-            values[j];
-        values[j] =
-            tmp;
-        i -= 1u;
+    unsigned int length = ELEMENT_COUNT;
+    unsigned int state = rng_state;
+
+    while (length > 1u) {
+        unsigned int remainder;
+        unsigned int divisor;
+        unsigned int saved;
+        unsigned int last = length - 1u;
+
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+
+        /* On Symphony there is no hardware remainder. Align the positive
+         * divisor before subtracting. The half-width bound avoids overflow. */
+        remainder = state;
+        if (remainder >= length) {
+            unsigned int half = remainder >> 1;
+            divisor = length;
+            while (divisor <= half)
+                divisor <<= 1;
+            do {
+                if (remainder >= divisor)
+                    remainder -= divisor;
+                divisor >>= 1;
+            } while (divisor >= length);
+        }
+
+        saved = values[last];
+        values[last] = values[remainder];
+        values[remainder] = saved;
+        length = last;
     }
+
+    rng_state = state;
 }
 
 /* ========================================================================= */
 /* Rendering                                                                 */
 /* ========================================================================= */
+
+#if ANTIALIAS_TOP
+/* Fractions are in quarters. Masks keep the packed RGB lanes independent. */
+static unsigned int quarter_color(unsigned int color, unsigned int quarters)
+{
+    unsigned int quarter = (color >> 2) & 0x3F3F3F00u;
+    unsigned int half;
+    if (quarters == 1u)
+        return quarter;
+
+    half = (color >> 1) & 0x7F7F7F00u;
+    if (quarters == 2u)
+        return half;
+
+    /* floor(3*c/4) is floor(c/2) + floor(c/4) plus one for c mod 4 == 3. */
+    return half + quarter + (color & (color >> 1) & 0x01010100u);
+}
+#endif
+
+/* The target uses 32-bit byte addresses. Keeping the cursor as an integer
+ * lets it advance after the last store without forming an out-of-bounds
+ * pointer, and exposes constant byte offsets directly to the backend. */
+#define ROW_BYTES (WIDTH * 4u)
+
+static unsigned int fill_column(
+    unsigned int address,
+    unsigned int rows,
+    unsigned int color
+)
+{
+    unsigned int groups = rows >> 2;
+    unsigned int tail = rows & 3u;
+
+    if (groups != 0u) {
+        do {
+            *(unsigned int *)address = color;
+            *(unsigned int *)(address + ROW_BYTES) = color;
+            *(unsigned int *)(address + 2u * ROW_BYTES) = color;
+            *(unsigned int *)(address + 3u * ROW_BYTES) = color;
+            address += 4u * ROW_BYTES;
+            groups -= 1u;
+        } while (groups != 0u);
+    }
+
+    if (tail != 0u) {
+        do {
+            *(unsigned int *)address = color;
+            address += ROW_BYTES;
+            tail -= 1u;
+        } while (tail != 0u);
+    }
+    return address;
+}
 
 static void draw_column(
     unsigned int *buffer,
@@ -228,128 +184,26 @@ static void draw_column(
     unsigned int color
 )
 {
-    unsigned int y;
-    unsigned int offset;
+    /* HEIGHT/WIDTH is exactly 3/4 for every SCREEN_SETTING. */
+    unsigned int value = values[x];
+    unsigned int height_quarters = (value << 1) + value;
+    unsigned int full_rows = height_quarters >> 2;
+    unsigned int black_rows = HEIGHT - full_rows;
+    unsigned int address = (unsigned int)(buffer + x);
 
 #if ANTIALIAS_TOP
-    unsigned int scaled;
-    unsigned int height;
-    unsigned int fraction;
-    unsigned int first_full_row;
-
-    /*
-     * Height in Q8 fixed point.
-     *
-     * Example:
-     *
-     *     123.75 pixels
-     *
-     * becomes:
-     *
-     *     height   = 123
-     *     fraction = 192
-     */
-
-    scaled =
-        (
-            values[x]
-            * HEIGHT
-            * 256u
-        )
-        / WIDTH;
-    height =
-        scaled >> 8;
-    fraction =
-        scaled & 255u;
-    first_full_row =
-        HEIGHT - height;
-    y =
-        0u;
-    offset =
-        x;
-
-    /*
-     * Black region above bar.
-     *
-     * If there is a fractional pixel, leave one row immediately
-     * above the fully covered region for it.
-     */
-
-    if (fraction != 0u) {
-        while (
-            y
-            <
-            first_full_row - 1u
-        ) {
-            buffer[offset] =
-                COLOR_BACKGROUND;
-            offset += WIDTH;
-            y += 1u;
-        }
-
-        /*
-         * Fractionally covered top pixel.
-         */
-
-        buffer[offset] =
-            partial_color(
-                color,
-                fraction
-            );
-        offset += WIDTH;
-        y += 1u;
-    }
-    else {
-        while (y < first_full_row) {
-            buffer[offset] =
-                COLOR_BACKGROUND;
-            offset += WIDTH;
-            y += 1u;
-        }
-    }
-
-    /*
-     * Fully covered pixels.
-     */
-
-    while (y < HEIGHT) {
-        buffer[offset] =
-            color;
-        offset += WIDTH;
-        y += 1u;
-    }
-
-#else
-    unsigned int height;
-    height =
-        (
-            values[x]
-            * HEIGHT
-        )
-        / WIDTH;
-    y =
-        0u;
-    offset =
-        x;
-    while (
-        y
-        <
-        HEIGHT - height
-    ) {
-        buffer[offset] =
-            COLOR_BACKGROUND;
-        offset += WIDTH;
-        y += 1u;
-    }
-
-    while (y < HEIGHT) {
-        buffer[offset] =
-            color;
-        offset += WIDTH;
-        y += 1u;
-    }
-
+    unsigned int quarters = height_quarters & 3u;
+    if (quarters != 0u) {
+        address = fill_column(address, black_rows - 1u, COLOR_BACKGROUND);
+        *(unsigned int *)address = quarter_color(color, quarters);
+        address += ROW_BYTES;
+    } else
 #endif
+    {
+        address = fill_column(address, black_rows, COLOR_BACKGROUND);
+    }
+
+    fill_column(address, full_rows, color);
 }
 
 static void draw_all(
@@ -448,7 +302,8 @@ static unsigned int previous_highlight[2][3];
 /* ========================================================================= */
 
 static void clear_previous_highlights(
-    unsigned int buffer_index
+    const unsigned int *previous,
+    unsigned int *pixels
 )
 {
     unsigned int i;
@@ -456,17 +311,10 @@ static void clear_previous_highlights(
     i =
         0u;
     while (i < 3u) {
-        x =
-            previous_highlight[
-                buffer_index
-            ][
-                i
-            ];
+        x = previous[i];
         if (x != NO_INDEX) {
             draw_column(
-                framebuffer[
-                    buffer_index
-                ],
+                pixels,
                 x,
                 base_color(x)
             );
@@ -477,7 +325,7 @@ static void clear_previous_highlights(
 }
 
 static void draw_highlight(
-    unsigned int buffer_index,
+    unsigned int *pixels,
     unsigned int index,
     unsigned int color
 )
@@ -485,9 +333,7 @@ static void draw_highlight(
     if (index == NO_INDEX)
         return;
     draw_column(
-        framebuffer[
-            buffer_index
-        ],
+        pixels,
         index,
         color
     );
@@ -504,18 +350,21 @@ static void visualize(
     unsigned int changed1
 )
 {
-    unsigned int buffer;
-    buffer =
-        back_buffer;
+    unsigned int buffer = back_buffer;
+    unsigned int *pixels = framebuffer[0];
+    unsigned int *previous = previous_highlight[0];
+
+    if (buffer != 0u) {
+        pixels = framebuffer[1];
+        previous = previous_highlight[1];
+    }
 
     /*
      * Remove highlights left over from the previous time this buffer
      * was displayed.
      */
 
-    clear_previous_highlights(
-        buffer
-    );
+    clear_previous_highlights(previous, pixels);
 
     /*
      * Synchronize columns whose values changed.
@@ -523,7 +372,7 @@ static void visualize(
 
     if (changed0 != NO_INDEX) {
         draw_column(
-            framebuffer[buffer],
+            pixels,
             changed0,
             base_color(changed0)
         );
@@ -535,7 +384,7 @@ static void visualize(
         changed1 != changed0
     ) {
         draw_column(
-            framebuffer[buffer],
+            pixels,
             changed1,
             base_color(changed1)
         );
@@ -555,7 +404,7 @@ static void visualize(
         h0 != h2
     ) {
         draw_highlight(
-            buffer,
+            pixels,
             h0,
             c0
         );
@@ -567,7 +416,7 @@ static void visualize(
         h1 != h2
     ) {
         draw_highlight(
-            buffer,
+            pixels,
             h1,
             c1
         );
@@ -575,7 +424,7 @@ static void visualize(
 
     if (h2 != NO_INDEX) {
         draw_highlight(
-            buffer,
+            pixels,
             h2,
             c2
         );
@@ -585,12 +434,9 @@ static void visualize(
      * Remember what this particular framebuffer now contains.
      */
 
-    previous_highlight[buffer][0] =
-        h0;
-    previous_highlight[buffer][1] =
-        h1;
-    previous_highlight[buffer][2] =
-        h2;
+    previous[0] = h0;
+    previous[1] = h1;
+    previous[2] = h2;
 
     /*
      * Present completed buffer.
@@ -599,7 +445,7 @@ static void visualize(
     screen(
         1u,
         (unsigned int)
-        framebuffer[buffer]
+        pixels
     );
 
     /*
@@ -848,18 +694,18 @@ static void quicksort(void)
 static void completion_green(void)
 {
     unsigned int x;
-    unsigned int buffer;
+    unsigned int *pixels;
 
     /*
      * At this point quicksort has finalized every position. Draw one complete
      * green frame into the hidden buffer, then present it.
      */
-    buffer = back_buffer;
+    pixels = back_buffer ? framebuffer[1] : framebuffer[0];
     x = 0u;
 
     while (x < ELEMENT_COUNT) {
         draw_column(
-            framebuffer[buffer],
+            pixels,
             x,
             COLOR_COMPLETE
         );
@@ -870,7 +716,7 @@ static void completion_green(void)
     screen(
         1u,
         (unsigned int)
-        framebuffer[buffer]
+        pixels
     );
 }
 
@@ -882,17 +728,6 @@ static void completion_green(void)
 int main(void)
 {
 
-#if ANTIALIAS_TOP
-
-    /*
-     * Build coverage-color LUTs once.
-     *
-     * Runtime bar drawing then needs no RGB multiplication.
-     */
-
-    initialize_aa();
-
-#endif
     initialize_values();
     shuffle_values();
 
