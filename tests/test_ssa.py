@@ -12,7 +12,7 @@ from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
-from symphony.middle.model import INT, UINT
+from symphony.middle.model import CHAR, INT, UINT, pointer
 from symphony.middle.analysis.profitability import (
     LoopTransformationCost,
     exact_trip_count,
@@ -585,6 +585,24 @@ class OptimizationTests(unittest.TestCase):
         groups = copy_coalescing_groups(function, range(4), graph)
         self.assertIn({0, 1, 2}, groups)
         self.assertIn({3}, groups)
+
+    def test_allocator_coalesces_word_cast_without_clobbering_live_source(self):
+        function = FunctionIR("word_cast", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), UINT, (1, "address")),
+            Instruction("cast", 1, (0,), pointer(UINT)),
+            Instruction("cast", 2, (0,), CHAR),
+            Instruction("store", args=(1, 2), type=CHAR),
+            Instruction("return", args=(0,), type=UINT),
+        ])], 3)
+        graph, _ = interference_graph(function)
+        self.assertIn({0, 1}, copy_coalescing_groups(function, range(3), graph))
+
+        # In lowered IR the cursor can be redefined while the old address
+        # is still needed. That definition must keep the two values apart.
+        function.blocks[0].instructions.insert(3, Instruction("const", 0, (), UINT, 4))
+        graph, _ = interference_graph(function)
+        self.assertIn(1, graph[0])
+        self.assertNotIn({0, 1}, copy_coalescing_groups(function, range(3), graph))
 
     def test_allocator_does_not_coalesce_distinct_pinned_homes(self):
         function = FunctionIR("pins", [], [], [BasicBlock("entry", [

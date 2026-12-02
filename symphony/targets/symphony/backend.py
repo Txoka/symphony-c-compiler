@@ -1023,9 +1023,16 @@ class Backend:
                 a.emit(isa.load(i.type.size, result_register, result_register))
                 self.normalize(result_register, i.type)
             elif op == "store":
-                self.get(i.args[0], 1)
-                self.get(i.args[1], 2)
-                a.emit(isa.store(i.type.size, 1, 2))
+                address, value = i.args
+                address_register = self.register_values.get(address)
+                value_register = self.register_values.get(value)
+                if address_register is None:
+                    address_register = 2 if value_register == 1 else 1
+                    self.get(address, address_register)
+                if value_register is None:
+                    value_register = 1 if address_register == 2 else 2
+                    self.get(value, value_register)
+                a.emit(isa.store(i.type.size, address_register, value_register))
                 continue
             elif op == "zero":
                 self.get(i.args[0], 1)

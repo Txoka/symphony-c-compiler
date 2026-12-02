@@ -1813,6 +1813,30 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[count])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_store_uses_allocated_address_and_value(self):
+        result = compile_source("""
+            unsigned values[2];
+
+            unsigned put(unsigned address, unsigned value) {
+                *(unsigned *)address = value;
+                return address;
+            }
+
+            unsigned (*keep)(unsigned, unsigned) = put;
+
+            int main(void) {
+                unsigned i = input() & 1;
+                unsigned address = (unsigned)&values[i];
+                return keep(address, 42) == address ? values[i] : 0;
+            }
+        """, target=Target(preset="assembly"))
+        body = result.image.assembly.split("\nput:\n", 1)[1]
+        self.assertRegex(body, r"(?m)^    store_32 \[r[3-6]\], r[3-6]$")
+        for index in (0, 1):
+            with self.subTest(index=index):
+                machine = Machine(result.image.binary, 4096, inputs=[index])
+                self.assertEqual(machine.run(result.image.symbols["_halt"]), 42)
+
     def test_address_taken_parameter_uses_safe_stack_path(self):
         result = compile_source(
             "int f(int a){int *p=&a; *p+=1; return a;} "

@@ -3,6 +3,21 @@
 from ..analysis.cfg import build_cfg
 
 
+def _word_address_casts(instructions):
+    """Return pointer/integer casts that preserve all bits of a word register."""
+    word_kinds = {
+        item.dst: item.type.kind for item in instructions
+        if item.dst is not None and item.type.kind in ("int", "pointer") and item.type.size == 4
+    }
+    return {
+        (item.dst, item.args[0]) for item in instructions
+        if item.op == "cast"
+        and item.dst in word_kinds
+        and item.args[0] in word_kinds
+        and word_kinds[item.dst] != word_kinds[item.args[0]]
+    }
+
+
 def interference_graph(function):
     """Return ``(graph, live_across_call)`` for values in *function*.
 
@@ -40,6 +55,7 @@ def interference_graph(function):
             incoming = use[block.label] | (out - define[block.label])
             if out != live_out[block.label] or incoming != live_in[block.label]:
                 live_out[block.label], live_in[block.label], changed = out, incoming, True
+    word_casts = _word_address_casts(function.instructions)
     graph, across = {}, set()
     for block in cfg.blocks:
         live = set(live_out[block.label])
@@ -47,8 +63,14 @@ def interference_graph(function):
             if item.op in ("call", "direct_call") or (item.op == "binary" and item.extra in ("*", "/", "%")):
                 across.update(live)
             if item.dst is not None:
-                graph.setdefault(item.dst, set()).update(live - {item.dst})
-                for value in live - {item.dst}: graph.setdefault(value, set()).add(item.dst)
+                interfering = live - {item.dst}
+                if item.op == "cast" and (item.dst, item.args[0]) in word_casts:
+                    # At the cast, both values contain the same bits. Other
+                    # definitions still add interference when the values diverge.
+                    interfering.discard(item.args[0])
+                graph.setdefault(item.dst, set()).update(interfering)
+                for value in interfering:
+                    graph.setdefault(value, set()).add(item.dst)
                 if item.dst not in parameters:
                     live.discard(item.dst)
             live.update(value for value in item.args if isinstance(value, int))
@@ -86,12 +108,20 @@ def copy_coalescing_groups(function, values, graph, pinned=None):
     # Repeated copies are more profitable and are considered first.  Stable
     # value ordering makes generated code reproducible across Python versions.
     weights = {}
-    for instruction in function.instructions:
+    instructions = function.instructions
+    word_casts = _word_address_casts(instructions)
+    for instruction in instructions:
         if (
-            instruction.op == "copy"
-            and instruction.dst in values
+            instruction.dst in values
             and len(instruction.args) == 1
             and instruction.args[0] in values
+            and (
+                instruction.op == "copy"
+                or (
+                    instruction.op == "cast"
+                    and (instruction.dst, instruction.args[0]) in word_casts
+                )
+            )
         ):
             pair = tuple(sorted((instruction.dst, instruction.args[0])))
             if pair[0] != pair[1]:
