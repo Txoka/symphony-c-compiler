@@ -389,6 +389,15 @@ class Compiler:
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
+        if optimization_enabled("shared_scaled_address_recurrences"):
+            for function in ir.functions:
+                if reduce_scaled_induction_strength(function):
+                    convert_pointer_limit_loops(function)
+                    sparse_conditional_constant_propagation(function)
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
         remove_unreachable_symbols(ir)
 
         candidate = deepcopy(ir)

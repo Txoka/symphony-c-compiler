@@ -46,6 +46,9 @@ OPTIMIZATIONS = {
     # Extend induction reduction to scaled/indexed address expressions.
     "scaled_induction_strength_reduction": True,
 
+    # Share a scaled cursor when identical address sites are the base’s only uses.
+    "shared_scaled_address_recurrences": True,
+
     # Let scaled-induction matching look through integer casts that preserve
     # all bits (same width, signedness-only change).
     "representation_preserving_induction_casts": True,
