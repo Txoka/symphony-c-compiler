@@ -56,10 +56,11 @@ def main():
     for index, seed in enumerate(range(args.start, args.start + args.count), 1):
         machine = Machine(image.binary, time_value=0)
         machine.memory[address:end] = permutation(seed)
-        native_run(machine, max_steps=100_000_000)
+        native_run(machine, halt_address=halt, max_steps=100_000_000)
         if machine.pc != halt or machine.memory[address:end] != sorted_values:
             raise RuntimeError(f"seed {seed} did not finish with a sorted array")
-        heapq.heappush(best, (-machine.steps, -seed))
+        # Include the final halt without requiring native opcode support.
+        heapq.heappush(best, (-(machine.steps + 1), -seed))
         if len(best) > args.top:
             heapq.heappop(best)
         if index % 250 == 0:
