@@ -25,7 +25,7 @@ def _assembly_names(symbols):
     return names
 
 
-def render_assembly(image, text_size, control_targets):
+def render_assembly(image, text_size, control_targets, link_targets):
     target = image.target
     origin = 0 if target.pic else target.load_address
     names = _assembly_names(image.symbols)
@@ -49,6 +49,8 @@ def render_assembly(image, text_size, control_targets):
                 comment = f"  // target: {label}"
             else:
                 operands[0] = label
+        if offset in link_targets:
+            operands[-1] = names[link_targets[offset]]
         arguments = f" {', '.join(operands)}" if operands else ""
         lines.append(f"    {mnemonic}{arguments}{comment}")
 

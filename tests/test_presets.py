@@ -90,6 +90,38 @@ class TargetTests(unittest.TestCase):
                     self.assertEqual(native_run(native), 8)
                     self.assertEqual((native.pc, native.steps), (machine.pc, machine.steps))
 
+    def test_fixed_return_address_relaxation(self):
+        for isa, width in (("symphony", 4), ("comphony", 3)):
+            for indirect in (False, True):
+                short_size = 4 + (width if indirect else 4)
+                for resume in (0xFFFF, 0x10000):
+                    for optimize in (False, True):
+                        with (
+                            self.subTest(isa=isa, indirect=indirect, resume=resume, optimize=optimize),
+                            patch.dict(OPTIMIZATIONS, fixed_return_addresses=optimize),
+                        ):
+                            origin = resume - short_size - (4 if width == 4 else 1)
+                            target = Target(isa=isa, load_address=origin)
+                            asm = Assembler(target)
+                            asm.label("callee")
+                            asm.emit(bytes([0]))
+                            start = len(asm.code)
+                            if indirect:
+                                asm.call_register(1)
+                            else:
+                                asm.call("callee")
+                            asm.label("resume")
+                            asm.finish()
+                            short = optimize and resume == 0xFFFF
+                            self.assertEqual(asm.code[start], 0x31 if short else 0x07)
+                            machine = Machine(asm.code, load_address=origin, symphony=width == 4)
+                            machine.pc += start
+                            machine.regs[1] = origin
+                            for _ in range(2 if short else 3):
+                                machine.step()
+                            self.assertEqual(machine.pc, origin)
+                            self.assertEqual(machine.regs[13], origin + asm.labels["resume"])
+
     def test_exact_u16_boundary_and_fixed_bits(self):
         a = Assembler(Target(isa="dynphony", load_address=0xFFFA))
         a.branch("je", "limit")

@@ -552,7 +552,7 @@ class Assembler:
             except ValueError:
                 imm = parse_int_or_symbol(b)
                 if not isinstance(imm, int):
-                    raise ValueError(f"ALU immediate operand must be a literal: {b}")
+                    imm = self._resolve_or_reloc(b, section, offset, "abs16")
                 if imm < 0:
                     imm &= 0xFFFF
                 return self._enc(isa.alu(mnem, dr, ar, imm, True))

@@ -151,6 +151,9 @@ OPTIMIZATIONS = {
     # Use a single U16 immediate for a fixed symbolic address where it fits.
     "symbolic_address_relaxation": True,
 
+    # Load a fixed U16 return address directly into the link register.
+    "fixed_return_addresses": True,
+
     # Use an absolute U16 memory operand for eligible fixed symbols.
     "absolute_symbolic_loads": True,
     "absolute_symbolic_stores": True,

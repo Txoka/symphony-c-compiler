@@ -17,7 +17,7 @@ class ConditionalBranchRangeError(CompileError):
 class Fixup:
     offset: int
     kind: str
-    label: str
+    label: str | None
     register: int
     size: int
     op: str | None = None
@@ -33,6 +33,7 @@ class Assembler:
         self.labels = {}
         self.fixups = []
         self.control_targets = {}
+        self.link_targets = {}
 
     def emit(self, data):
         data = bytes(data)
@@ -70,7 +71,10 @@ class Assembler:
         )
 
     def call_register(self, register):
-        self.emit(self._call_bytes(register))
+        code = self._padded(self._call_bytes(register))
+        if not self.target.pic and enabled("fixed_return_addresses"):
+            self.fixups.append(Fixup(len(self.code), "call_register", None, register, len(code)))
+        self.emit_data(code)
 
     def label(self, name):
         if name in self.labels:
@@ -195,6 +199,15 @@ class Assembler:
             "call": 12 if self.target.fixed_instruction_width else 10,
         }
         offsets = [fixup.offset for fixup in self.fixups]
+        link_saving = 4 if self.target.fixed_instruction_width else 2
+        call_indices = {
+            index for index, fixup in enumerate(self.fixups)
+            if fixup.kind in ("call", "call_register")
+        }
+        short_links = (
+            call_indices.copy()
+            if not self.target.pic and enabled("fixed_return_addresses") else set()
+        )
         # Keep a back-edge landing pad distinct from its successor. The
         # emulator treats a branch to its own address as a halt.
         backedge_entries = {
@@ -215,9 +228,12 @@ class Assembler:
             0 if fixup.offset in fallthrough else
             fixup.size if self.target.pic or (
                 fixup.kind == "address" and not enabled("symbolic_address_relaxation")
-            ) else short_sizes[fixup.kind]
+            ) or fixup.kind == "call_register" else short_sizes[fixup.kind]
             for fixup in self.fixups
         ]
+
+        for index in short_links:
+            sizes[index] -= link_saving
 
         # Grow out-of-range forms from the shortest layout. The text and
         # aligned static addresses can only move upward as forms grow.
@@ -234,11 +250,20 @@ class Assembler:
 
             changed = False
             for index, fixup in enumerate(self.fixups):
+                if index in short_links:
+                    resume = load_address + fixup.offset - shrink[index] + sizes[index]
+                    if not 0 <= resume <= 0xFFFF:
+                        short_links.remove(index)
+                        sizes[index] += link_saving
+                        changed = True
+                if fixup.label is None:
+                    continue
                 if fixup.label not in labels:
                     raise CompileError(f"undefined symbol: {fixup.label}")
                 target = load_address + labels[fixup.label] + fixup.addend
-                if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != fixup.size:
-                    sizes[index] = fixup.size
+                long_size = fixup.size - (link_saving if index in short_links else 0)
+                if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != long_size:
+                    sizes[index] = long_size
                     changed = True
             if not changed:
                 break
@@ -249,10 +274,17 @@ class Assembler:
         }
         rebuilt = bytearray()
         cursor = 0
-        for fixup, size in zip(self.fixups, sizes):
+        for index, (fixup, size) in enumerate(zip(self.fixups, sizes)):
             rebuilt.extend(self.code[cursor:fixup.offset])
-            target = load_address + labels[fixup.label] + fixup.addend
-            immediate = size == short_sizes[fixup.kind] and 0 <= target <= 0xFFFF
+            target = (
+                load_address + labels[fixup.label] + fixup.addend
+                if fixup.label is not None else None
+            )
+            link_size = link_saving if index in short_links else 0
+            immediate = (
+                target is not None and 0 <= target <= 0xFFFF
+                and size + link_size == short_sizes.get(fixup.kind)
+            )
             if size == 0:
                 encoded = b""
             elif fixup.kind == "address":
@@ -277,10 +309,16 @@ class Assembler:
                         + isa.store(fixup.width, fixup.scratch, fixup.register)
                     )
             else:
-                encoded = self._encode_control(fixup, target, immediate)
-                if self.target.lowering == "asm":
+                resume = load_address + len(rebuilt) + size if link_size else None
+                encoded = self._encode_control(fixup, target, immediate, resume)
+                if self.target.lowering == "asm" and fixup.label is not None:
                     jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
                     self.control_targets[len(rebuilt) + len(encoded) - jump_width] = fixup.label
+                if self.target.lowering == "asm" and resume is not None:
+                    label = f"@return.{index}"
+                    labels[label] = resume - load_address
+                    jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
+                    self.link_targets[len(rebuilt) + size - jump_width - 4] = label
             assert len(encoded) == size
             rebuilt.extend(encoded)
             cursor = fixup.offset + fixup.size
@@ -289,7 +327,7 @@ class Assembler:
         self.labels = labels
         self.fixups.clear()
 
-    def _encode_control(self, fixup, target, immediate):
+    def _encode_control(self, fixup, target, immediate, resume):
         operand = target if immediate else fixup.register
         if fixup.kind == "branch":
             if self.target.strict_isa and not immediate and fixup.op != "jmp":
@@ -297,9 +335,11 @@ class Assembler:
                     f"{fixup.op} target {fixup.label} at {target:#x} exceeds the strict U16 range"
                 )
             encoded = isa.jump(fixup.op, operand, immediate)
+        elif resume is not None:
+            encoded = isa.mov(ABI.link_register, resume, True) + isa.jump("jmp", operand, immediate)
         else:
             encoded = self._call_bytes(operand, immediate)
-        if not immediate:
+        if not immediate and target is not None:
             encoded = isa.constant(fixup.register, target) + encoded
         return self._padded(encoded)
 

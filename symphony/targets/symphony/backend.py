@@ -1523,7 +1523,7 @@ class Backend:
         }
         image = Image(bytes(a.code), symbols, self.target, self.frames)
         if self.target.lowering == "asm":
-            image.assembly = render_assembly(image, text_size, a.control_targets)
+            image.assembly = render_assembly(image, text_size, a.control_targets, a.link_targets)
         elif self.target.strict_isa:
             for _ in decode_text(image.binary[:text_size], self.target):
                 pass
