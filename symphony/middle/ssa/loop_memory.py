@@ -137,6 +137,66 @@ def _eliminate_redundant_memory(function, cfg, labels):
     return changed
 
 
+def forward_available_loads(function):
+    """Reuse an available nonvolatile load across control-flow edges."""
+    cfg = build_cfg(function)
+    definitions = {
+        item.dst: item for block in cfg.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    keys = {}
+
+    def address_key(value):
+        if value in keys:
+            return keys[value]
+        item = definitions.get(value)
+        result = ("ssa", value)
+        if item is not None:
+            if item.op in ("local_addr", "global_addr", "const"):
+                result = (item.op, item.extra, item.type.size)
+            elif item.op == "copy":
+                result = address_key(item.args[0])
+            elif item.op == "binary" and item.extra in ("+", "-", "*", "<<"):
+                result = (
+                    item.extra, item.type.size,
+                    tuple(address_key(arg) for arg in item.args),
+                )
+        keys[value] = result
+        return result
+
+    outgoing = {}
+    changed = False
+    for label in build_dominator_tree(cfg).order:
+        block = cfg.by_label[label]
+        available = {}
+        # An unvisited backedge may contain a store, so its header gets no
+        # incoming facts. At a join the same load must reach from every edge.
+        if block.predecessors and all(p in outgoing for p in block.predecessors):
+            first, *others = (outgoing[p] for p in block.predecessors)
+            available = {
+                key: value for key, value in first.items()
+                if all(facts.get(key) == value for facts in others)
+            }
+        for index, item in enumerate(block.instructions):
+            if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
+                available.clear()
+            # A narrow reload also carries an extension cost on some paths.
+            # Leave wide loads to a pass with a register-pressure cost model.
+            if item.op != "load" or item.type.size >= 4 or "volatile" in item.type.qualifiers:
+                continue
+            key = address_key(item.args[0]), item.type
+            previous = available.get(key)
+            if previous is not None and previous[0] != label:
+                block.instructions[index] = Instruction(
+                    "copy", item.dst, (previous[1],), item.type,
+                )
+                changed = True
+            else:
+                available[key] = label, item.dst
+        outgoing[label] = available
+    return changed
+
+
 __all__ = [
     "eliminate_redundant_loop_memory",
     "eliminate_redundant_straight_line_memory",

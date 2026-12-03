@@ -84,6 +84,9 @@ OPTIMIZATIONS = {
     # Perform the same conservative exact-address memory forwarding outside loops.
     "straight_line_memory_forwarding": True,
 
+    # Reuse a load proven available on every incoming edge.
+    "cross_block_load_forwarding": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,
