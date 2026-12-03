@@ -136,6 +136,9 @@ OPTIMIZATIONS = {
     # Reuse the producer for a reload directly following a spill.
     "adjacent_spill_forwarding": True,
 
+    # Let device operations use allocated register operands directly.
+    "direct_device_operands": True,
+
     # Combine a rematerialized frame address with its constant field offset.
     "folded_frame_addresses": True,
 

@@ -566,39 +566,50 @@ class Backend:
             value = definition.args[0]
         return None
 
-    def intrinsic(self, instruction):
-        """Emit a device operation. Value-producing instructions return in r1."""
+    def intrinsic(self, instruction, result=1):
+        """Emit a device operation with its selected operand registers."""
         a = self.a
         name = instruction.extra
         args = instruction.args
+        direct = enabled("direct_device_operands") and enabled("direct_register_operands")
         if name == "input":
-            a.emit(isa.input_(1))
+            a.emit(isa.input_(result))
         elif name == "output":
             immediate = self.u16_constant(args[0])
             if immediate is None:
-                self.get(args[0], 1)
-                a.emit(isa.output(1))
+                source = self.operand_register(args[0], 1) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                a.emit(isa.output(source))
             else:
                 a.emit(isa.output(immediate, True))
         elif name == "keyboard":
-            a.emit(isa.keyboard(1))
+            a.emit(isa.keyboard(result))
         elif name == "screen":
-            self.get(args[0], 1)
             immediate = self.u16_constant(args[1])
-            if immediate is None:
-                self.get(args[1], 2)
-                a.emit(isa.screen(1, 2))
+            if immediate is None and direct:
+                setting, value = self.operand_registers(*args)
+                a.emit(isa.screen(setting, value))
             else:
-                a.emit(isa.screen(1, immediate, True))
+                setting = self.operand_register(args[0], 1) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                if immediate is None:
+                    self.get(args[1], 2)
+                    a.emit(isa.screen(setting, 2))
+                else:
+                    a.emit(isa.screen(setting, immediate, True))
         elif name in ("time", "time_low", "time_high"):
-            a.emit(isa.time(name == "time_high", 1))
+            a.emit(isa.time(name == "time_high", result))
         elif name == "persistent_load":
             immediate = self.u16_constant(args[0])
             if immediate is None:
-                self.get(args[0], 1)
-                a.emit(isa.persistent_load(1, 1))
+                address = self.operand_register(args[0], result) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                a.emit(isa.persistent_load(result, address))
             else:
-                a.emit(isa.persistent_load(1, immediate, True))
+                a.emit(isa.persistent_load(result, immediate, True))
         elif name == "persistent_store":
             immediate = self.u16_constant(args[0])
             self.get(args[1], 1)
@@ -1566,8 +1577,12 @@ class Backend:
                 )
                 continue
             elif op == "intrinsic":
-                self.intrinsic(i)
-                self.normalize(1, i.type)
+                if enabled("direct_device_operands") and enabled("direct_register_operands") and i.extra in (
+                    "input", "keyboard", "time", "time_low", "time_high", "persistent_load",
+                ):
+                    result_register = self.register_values.get(i.dst, 1)
+                self.intrinsic(i, result_register)
+                self.normalize(result_register, i.type)
             elif op == "branch_if":
                 truthy, target_label = i.extra
                 register = self.operand_register(i.args[0], operand_scratch)
