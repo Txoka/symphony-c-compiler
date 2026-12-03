@@ -1416,6 +1416,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 5)
         self.assertEqual(machine.outputs, [4])
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_bounded_constant_call_evaluates_tower_before_inlining(self):
         source = (
             "#include <symphony.h>\n"
@@ -1444,6 +1445,7 @@ class EncodingTests(unittest.TestCase):
         self.assertLess(len(folded.image.binary), len(unfolded.image.binary))
         self.assertLess(measurements[1], measurements[0])
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_bounded_constant_call_budget_is_configurable(self):
         source = (
             "#include <symphony.h>\n"
@@ -1772,6 +1774,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(ABI.frame_pointer, isa.Register.R11)
         self.assertEqual(ABI.pic_base_register, isa.Register.R12)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_r12_is_allocatable_only_without_pic(self):
         # Four values live across g() fill every non-PIC callee-saved home,
         # including r12. Both functions have multiple callers so inlining does
@@ -1876,6 +1879,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 19134)
         self.assertEqual(machine.steps, 1)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_readonly_parameters_stay_in_input_registers(self):
         result = compile_source(
             "int add(int a,int b){return a+b;} int (*keep)(int,int)=add; "
@@ -1999,6 +2003,7 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[index])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), 42)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_address_taken_parameter_uses_safe_stack_path(self):
         result = compile_source(
             "int f(int a){int *p=&a; *p+=1; return a;} "
