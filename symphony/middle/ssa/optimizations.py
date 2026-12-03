@@ -197,6 +197,9 @@ OPTIMIZATIONS = {
     # evaluation. The numeric setting immediately below bounds each attempt.
     "bounded_constant_call_evaluation": True,
 
+    # Revisit calls whose arguments became constant during inlining.
+    "post_inline_constant_call_evaluation": True,
+
     # Numeric slider: maximum total SSA instructions interpreted by one constant
     # call attempt, shared by the entire nested call tower. Zero disables every
     # attempt without disabling the pass itself. Must be a non-negative integer.

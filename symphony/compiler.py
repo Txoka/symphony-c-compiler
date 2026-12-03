@@ -339,6 +339,18 @@ class Compiler:
             verify(function)
             simplify_control_flow(function)
             verify(function)
+        if optimization_enabled("post_inline_constant_call_evaluation"):
+            while evaluate_constant_calls(
+                ir,
+                instruction_limit=optimization_enabled(
+                    "bounded_constant_call_instruction_limit"
+                ),
+            ):
+                for function in ir.functions:
+                    sparse_conditional_constant_propagation(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
         remove_unreachable_symbols(ir)
 
         candidate = deepcopy(ir)
