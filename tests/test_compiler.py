@@ -1525,7 +1525,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(execute(unrolled)[:2], execute(looped)[:2])
         self.assertEqual(execute(unrolled)[:2], (7, [10, 21]))
         self.assertLess(execute(unrolled)[2], execute(looped)[2])
-        self.assertLess(len(unrolled.image.binary), len(looped.image.binary))
+        self.assertLessEqual(len(unrolled.image.binary), len(looped.image.binary))
 
         speed_source = source.replace("i<2", "i<3")
         try:

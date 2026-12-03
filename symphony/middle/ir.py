@@ -653,7 +653,7 @@ class Lowerer:
                 stmt = n.children[3]
             else:
                 cond, stmt = n.children
-            self.loops.append((end, step, len(self.scopes) - (1 if loop_marker is not None else 0)))
+            self.loops.append((end, step, len(self.scopes)))
             self.breaks.append((end, len(self.scopes) - (1 if loop_marker is not None else 0)))
             if op == "do":
                 self.jump(body)
@@ -681,7 +681,7 @@ class Lowerer:
             self.jump(end)
         elif op == "continue":
             _, step, scope_start = self.loops[-1]
-            for marker in reversed(self.scopes[scope_start + 1 :]):
+            for marker in reversed(self.scopes[scope_start:]):
                 if marker is not None:
                     self.emit("stack_restore", (marker,), result=False)
             self.jump(step)
