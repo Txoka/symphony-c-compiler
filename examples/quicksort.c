@@ -4,6 +4,11 @@
 /* Configuration                                                             */
 /* ========================================================================= */
 
+#ifdef QUICKSORT_FIXED_62
+#undef SCREEN_SETTING
+#define SCREEN_SETTING 62u
+typedef unsigned char bar_value;
+#else
 #ifndef SCREEN_SETTING
 #define SCREEN_SETTING 255u
 #endif
@@ -11,6 +16,8 @@
 #define QUICKSORT_VALUE_TYPE unsigned short
 #endif
 typedef QUICKSORT_VALUE_TYPE bar_value;
+
+#endif
 
 #define WIDTH       (4u * (SCREEN_SETTING + 1u))
 #define HEIGHT      (3u * (SCREEN_SETTING + 1u))
@@ -66,7 +73,26 @@ typedef QUICKSORT_VALUE_TYPE bar_value;
 /* ========================================================================= */
 
 /* Precomputed with the same xorshift32 Fisher-Yates shuffle used below. */
-#if SCREEN_SETTING == 64u
+#if defined(QUICKSORT_FIXED_62)
+static bar_value values[ELEMENT_COUNT] = {
+    137, 36, 127, 221, 197, 225, 205, 12, 173, 8, 122, 202, 159, 130, 9, 62,
+    24, 238, 81, 204, 92, 162, 37, 232, 104, 13, 45, 128, 252, 84, 111, 103,
+    18, 72, 102, 239, 217, 31, 227, 181, 106, 149, 52, 219, 68, 40, 123, 39,
+    89, 109, 63, 112, 226, 220, 250, 244, 216, 234, 58, 118, 156, 78, 70, 185,
+    199, 87, 163, 171, 176, 198, 138, 15, 77, 228, 17, 5, 148, 21, 172, 11,
+    65, 192, 85, 66, 158, 10, 54, 174, 4, 49, 150, 97, 246, 98, 155, 195,
+    194, 237, 243, 23, 215, 64, 38, 107, 231, 154, 61, 7, 60, 30, 184, 189,
+    50, 177, 151, 99, 140, 2, 117, 144, 76, 153, 94, 26, 56, 20, 223, 44,
+    182, 19, 164, 212, 187, 229, 83, 91, 249, 33, 27, 247, 168, 175, 230, 41,
+    67, 46, 32, 145, 22, 35, 114, 14, 242, 209, 29, 34, 74, 69, 3, 191,
+    28, 42, 179, 222, 90, 135, 206, 186, 16, 125, 110, 251, 113, 196, 165, 53,
+    73, 157, 210, 121, 136, 188, 190, 236, 126, 240, 25, 248, 120, 141, 55, 57,
+    169, 166, 133, 95, 207, 79, 132, 142, 71, 208, 211, 170, 214, 167, 82, 134,
+    119, 146, 80, 143, 178, 129, 116, 213, 124, 1, 233, 245, 105, 51, 100, 101,
+    59, 147, 180, 43, 203, 47, 183, 96, 75, 218, 108, 235, 200, 131, 86, 193,
+    160, 201, 139, 152, 48, 88, 161, 241, 93, 115, 224, 6,
+};
+#elif SCREEN_SETTING == 64u
 static bar_value values[ELEMENT_COUNT] = {
     68, 62, 135, 199, 190, 21, 51, 198, 76, 254, 244, 4, 219, 157, 39, 34,
     5, 185, 255, 224, 173, 12, 29, 7, 123, 46, 105, 101, 158, 142, 155, 96,
@@ -173,7 +199,7 @@ static unsigned int finalized_color[ELEMENT_COUNT];
 /* Array initialization                                                      */
 /* ========================================================================= */
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
 static unsigned int rng_state = RANDOM_SEED;
 
 static void initialize_values(void)
@@ -763,7 +789,7 @@ int main(void)
         3u
     );
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
     initialize_values();
     shuffle_values();
 #endif
