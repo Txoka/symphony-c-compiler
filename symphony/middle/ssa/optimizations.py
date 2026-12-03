@@ -196,6 +196,9 @@ OPTIMIZATIONS = {
     # Share a bottom test between entry and backedges for shift-to-zero loops.
     "shift_countdown_loop_rotation": True,
 
+    # Share the entry and backedge comparison of unsigned memory stride loops.
+    "unsigned_stride_loop_rotation": True,
+
     # Skip a rotated shift loop’s initial test for a bounded positive outer IV.
     "positive_shift_countdown_entry": True,
 

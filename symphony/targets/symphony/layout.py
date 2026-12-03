@@ -32,6 +32,9 @@ def backedge_layout(function, registers):
     if enabled("shift_countdown_loop_rotation"):
         while _rotate_shift_countdown(laid_out):
             pass
+    if enabled("unsigned_stride_loop_rotation"):
+        while _rotate_unsigned_stride_loop(laid_out):
+            pass
     return laid_out.instructions
 
 
@@ -269,6 +272,65 @@ def _rotate_shift_countdown(function):
         latch.instructions.pop()
         function.blocks.insert(exit_index, BasicBlock(
             test_label, [replace(branch, extra=(True, body.label))],
+        ))
+        return True
+    return False
+
+
+def _rotate_unsigned_stride_loop(function):
+    """Share the entry and backedge test of a straight-line memory loop."""
+    cfg = build_cfg(function)
+    definitions = {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions.setdefault(item.dst, []).append(item)
+
+    for index, header in enumerate(cfg.blocks[:-2]):
+        branch = header.terminator()
+        if (
+            branch is None or branch.op != "cbranch_if" or branch.extra[0] != ">="
+            or branch.type.size != 4 or branch.type.signed
+            or any(item.op != "label" for item in header.instructions[:-1])
+        ):
+            continue
+        exit_label = cfg.label_blocks.get(branch.extra[1], branch.extra[1])
+        exit_index = cfg.index_of(exit_label)
+        if exit_index <= index + 1:
+            continue
+        body = cfg.blocks[index + 1:exit_index]
+        latch = body[-1]
+        jump = latch.terminator()
+        if (
+            jump is None or jump.op != "jump" or latch.successors != [header.label]
+            or any(block.successors != [following.label] for block, following in zip(body, body[1:]))
+            or not any(item.op == "store" for block in body for item in block.instructions)
+        ):
+            continue
+        cursor, bound = branch.args
+        if any(item.dst == bound for block in body for item in block.instructions):
+            continue
+        update = next((item for item in reversed(latch.instructions) if item.dst == cursor), None)
+        if update is None:
+            continue
+        if update.op == "copy":
+            sources = definitions.get(update.args[0], ())
+            if len(sources) != 1 or not any(sources[0] is item for item in latch.instructions):
+                continue
+            update = sources[0]
+        if update.op != "binary" or update.extra != "+" or update.args[0] != cursor:
+            continue
+        step = definitions.get(update.args[1], ())
+        if len(step) != 1 or step[0].op != "const" or not 0 < step[0].extra <= 0xFFFF:
+            continue
+
+        test_label = header.label + ".bottom_test"
+        while test_label in cfg.by_label or test_label in cfg.label_blocks:
+            test_label += "_"
+        header.instructions[-1] = Instruction("jump", extra=test_label)
+        latch.instructions.pop()
+        function.blocks.insert(exit_index, BasicBlock(
+            test_label, [replace(branch, extra=("<", body[0].label))],
         ))
         return True
     return False
