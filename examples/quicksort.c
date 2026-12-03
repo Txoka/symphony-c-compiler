@@ -647,6 +647,24 @@ static void completion_green(void)
 int main(void)
 {
 
+    /*
+     * Display the zeroed buffer while preparing the first image.
+     */
+
+    screen(
+        1u,
+        (unsigned int)
+        framebuffer[0]
+    );
+    screen(
+        2u,
+        SCREEN_SETTING
+    );
+    screen(
+        0u,
+        3u
+    );
+
     initialize_values();
     shuffle_values();
 
@@ -657,15 +675,6 @@ int main(void)
         offset += ROW_BYTES;
     }
 #endif
-
-    /*
-     * Both buffers start from the exact same shuffled array.
-     *
-     * Every bar is white.
-     */
-
-    draw_all(0u);
-    draw_all(1u);
 
     /*
      * Neither buffer initially contains highlights.
@@ -684,30 +693,11 @@ int main(void)
     previous_highlight[1][2] =
         NO_INDEX;
 
-    /*
-     * framebuffer[0] starts visible.
-     */
-
-    screen(
-        1u,
-        (unsigned int)
-        framebuffer[0]
-    );
-    screen(
-        2u,
-        SCREEN_SETTING
-    );
-    screen(
-        0u,
-        3u
-    );
-
-    /*
-     * framebuffer[1] starts hidden.
-     */
-
-    back_buffer =
-        1u;
+    /* Present the first image before preparing the other buffer. */
+    draw_all(1u);
+    screen(1u, (unsigned int)framebuffer[1]);
+    draw_all(0u);
+    back_buffer = 0u;
     quicksort();
 
     /*
