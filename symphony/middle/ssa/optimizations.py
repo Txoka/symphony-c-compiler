@@ -49,6 +49,9 @@ OPTIMIZATIONS = {
     # Share a scaled cursor when identical address sites are the base’s only uses.
     "shared_scaled_address_recurrences": True,
 
+    # Derive nearby scaled addresses from an already computed base cursor.
+    "affine_address_base_sharing": True,
+
     # Let scaled-induction matching look through integer casts that preserve
     # all bits (same width, signedness-only change).
     "representation_preserving_induction_casts": True,

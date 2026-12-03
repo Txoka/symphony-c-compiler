@@ -43,6 +43,7 @@ from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
 )
 from .middle.ssa.loop_fill import recognize_local_zero_fills
+from .middle.ssa.value_numbering import share_affine_address_bases
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
@@ -397,6 +398,12 @@ class Compiler:
                     propagate_global_copies(function)
                     remove_dead_values(function)
                     simplify_control_flow(function)
+                    verify(function)
+        if optimization_enabled("affine_address_base_sharing"):
+            for function in ir.functions:
+                if share_affine_address_bases(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
                     verify(function)
         remove_unreachable_symbols(ir)
 
