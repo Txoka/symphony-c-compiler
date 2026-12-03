@@ -1,7 +1,10 @@
 """Rank setting-62 Fisher–Yates seeds by full-animation instruction count."""
 
 import argparse
+from functools import partial
 import heapq
+from multiprocessing import Pool
+import os
 from pathlib import Path
 import sys
 
@@ -29,17 +32,42 @@ def permutation(seed):
     return values
 
 
+def benchmark_seed(seed, *, binary, address, halt, sorted_values):
+    machine = Machine(binary, time_value=0)
+    end = address + BAR_COUNT
+    machine.memory[address:end] = permutation(seed)
+    native_run(machine, halt_address=halt, max_steps=100_000_000)
+    if machine.pc != halt or machine.memory[address:end] != sorted_values:
+        raise RuntimeError(f"seed {seed} did not finish with a sorted array")
+    # Include the final halt without requiring native opcode support.
+    return machine.steps + 1, seed
+
+
+def rank(results, count, top):
+    best = []
+    for index, (steps, seed) in enumerate(results, 1):
+        heapq.heappush(best, (-steps, -seed))
+        if len(best) > top:
+            heapq.heappop(best)
+        if index % 250 == 0:
+            print(f"Tested {index:,}/{count:,} seeds", file=sys.stderr, flush=True)
+    return sorted((-steps, -seed) for steps, seed in best)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", type=lambda value: int(value, 0), default=1)
     parser.add_argument("--count", type=int, default=2_000)
     parser.add_argument("--top", type=int, default=10)
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    parser.add_argument("--jobs", "-j", type=int, default=cpu_count,
+                        help="worker processes (default: available logical CPUs)")
     parser.add_argument("--clock-hz", type=int, default=CLOCK_HZ)
     args = parser.parse_args()
     if args.start < 1 or args.count < 1 or args.start + args.count - 1 > U32_MASK:
         parser.error("seed range must fit in 1..0xffffffff and contain at least one seed")
-    if args.top < 1 or args.clock_hz < 1:
-        parser.error("--top and --clock-hz must be positive")
+    if args.top < 1 or args.clock_hz < 1 or args.jobs < 1:
+        parser.error("--top, --clock-hz, and --jobs must be positive")
     if not native_available():
         parser.error("the native emulator is required (build it with make native)")
 
@@ -51,23 +79,21 @@ def main():
     sorted_values = bytes(range(1, BAR_COUNT + 1))
     if bytes(sorted(image.binary[address:end])) != sorted_values:
         raise RuntimeError("expected an initialized 252-byte quicksort array")
-    halt = image.symbols["_halt"]
-    best = []
-    for index, seed in enumerate(range(args.start, args.start + args.count), 1):
-        machine = Machine(image.binary, time_value=0)
-        machine.memory[address:end] = permutation(seed)
-        native_run(machine, halt_address=halt, max_steps=100_000_000)
-        if machine.pc != halt or machine.memory[address:end] != sorted_values:
-            raise RuntimeError(f"seed {seed} did not finish with a sorted array")
-        # Include the final halt without requiring native opcode support.
-        heapq.heappush(best, (-(machine.steps + 1), -seed))
-        if len(best) > args.top:
-            heapq.heappop(best)
-        if index % 250 == 0:
-            print(f"Tested {index:,}/{args.count:,} seeds", file=sys.stderr, flush=True)
+    benchmark = partial(
+        benchmark_seed, binary=image.binary, address=address,
+        halt=image.symbols["_halt"], sorted_values=sorted_values,
+    )
+    seeds = range(args.start, args.start + args.count)
+    jobs = min(args.jobs, args.count)
+    if jobs == 1:
+        best = rank(map(benchmark, seeds), args.count, args.top)
+    else:
+        chunk_size = max(1, min(8, args.count // jobs))
+        with Pool(processes=jobs) as pool:
+            best = rank(pool.imap_unordered(benchmark, seeds, chunk_size), args.count, args.top)
 
     print("seed\tinstructions\tseconds")
-    for steps, seed in sorted((-steps, -seed) for steps, seed in best):
+    for steps, seed in best:
         print(f"{seed}\t{steps}\t{steps / args.clock_hz:.2f}")
 
 
