@@ -189,6 +189,7 @@ OPTIMIZATIONS = {
 
     # Reuse the producer for a reload directly following a spill.
     "adjacent_spill_forwarding": True,
+    "repeated_spill_load_forwarding": True,
 
     # Exchange a hot spill with an interfering register web used outside loops.
     "hot_spill_exchange": True,

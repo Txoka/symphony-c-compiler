@@ -4,7 +4,7 @@ from . import isa
 from .abi import ABI
 from .assembler import Assembler, BranchScratchConflict
 from .assembly import render_assembly
-from .strict import decode_text
+from .strict import decode_text, preserves_registers
 from .layout import backedge_layout
 from .config import Image, Target
 from ...middle.analysis.cfg import build_cfg
@@ -47,6 +47,7 @@ class Backend:
         self.bss_clear_unroll = None
         self.sp_frame = None
         self.last_spill = None
+        self.spill_loads = {}
         self.frame_addresses = {}
         self.select_bss_sections()
         self.symbol_literals = {}
@@ -551,9 +552,36 @@ class Backend:
                 if r != source:
                     self.a.emit(isa.mov(r, source))
                 return
+        slot = self.temp_offsets[v]
+        reuse = enabled("repeated_spill_load_forwarding") and r not in (
+            isa.Register.SP, ABI.frame_pointer, ABI.status_register,
+        )
+        if reuse and self.available_spill_load(slot, r):
+            return
         address = r if use_destination_for_address else ABI.scratch_register
-        self.slot_address(self.temp_offsets[v], address)
+        self.slot_address(slot, address)
         self.a.emit(isa.load(4, r, address))
+        if reuse:
+            self.remember_spill_load(slot, r)
+
+    def remember_spill_load(self, slot, register):
+        self.spill_loads[register] = (
+            slot, len(self.a.code), len(self.a.labels), len(self.a.fixups),
+        )
+
+    def available_spill_load(self, slot, register):
+        previous = self.spill_loads.get(register)
+        if previous is None:
+            return False
+        previous_slot, start, labels, fixups = previous
+        a = self.a
+        if (previous_slot, labels, fixups) != (slot, len(a.labels), len(a.fixups)):
+            return False
+        frame_base = ABI.frame_pointer if self.sp_frame is None else isa.Register.SP
+        if not preserves_registers(a.code[start:], self.target, {register, frame_base}):
+            return False
+        self.remember_spill_load(slot, register)
+        return True
 
     def direct_operand_home(self, value):
         definition = self.rematerialized.get(value)
@@ -605,6 +633,11 @@ class Backend:
             return
         if v in self.temp_offsets:
             slot = self.temp_offsets[v]
+            # Only put writes compiler-owned spill slots. A coalesced slot
+            # can hold a different SSA value after this store.
+            for register, entry in tuple(self.spill_loads.items()):
+                if entry[0] == slot:
+                    del self.spill_loads[register]
             self.slot_address(slot)
             self.a.emit(isa.store(4, 7, r))
             if enabled("adjacent_spill_forwarding") and r != ABI.scratch_register:
@@ -1379,6 +1412,7 @@ class Backend:
         self.sp_frame = None
         self.reuse_leaf_operands = False
         self.last_spill = None
+        self.spill_loads.clear()
         self.frame_addresses.clear()
         instructions = f.instructions
         for instruction in instructions:
