@@ -42,6 +42,7 @@ from .middle.ssa.algebra import simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
 )
+from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
@@ -382,6 +383,12 @@ class Compiler:
                     verify(function)
                     if not across_edges:
                         break
+        if optimization_enabled("local_zero_fill_idioms"):
+            for function in ir.functions:
+                if recognize_local_zero_fills(function):
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
         remove_unreachable_symbols(ir)
 
         candidate = deepcopy(ir)

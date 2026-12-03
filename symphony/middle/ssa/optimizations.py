@@ -166,6 +166,9 @@ OPTIMIZATIONS = {
     # Use direct wide stores for small, suitably aligned local zero fills.
     "small_aligned_zeroing": True,
 
+    # Recognize counted local zero fills and use the widest aligned stores.
+    "local_zero_fill_idioms": True,
+
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 

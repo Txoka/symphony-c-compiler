@@ -1438,6 +1438,21 @@ class Backend:
                             if index + 1 < len(widths):
                                 a.emit(isa.alu("add", 1, 1, width, True))
                         continue
+                if enabled("local_zero_fill_idioms") and i.extra > 0:
+                    definition = self.rematerialized.get(i.args[0])
+                    width = 1
+                    if definition is not None and definition.op == "local_addr":
+                        offset = self.locals[definition.extra]
+                        width = next(size for size in (4, 2, 1) if offset % size == i.extra % size == 0)
+                    a.emit(isa.cheap_constant(2, i.extra // width))
+                    loop = self.unique()
+                    a.label(loop)
+                    a.emit(isa.store(width, 1, 0))
+                    a.emit(isa.alu("add", 1, 1, width, True))
+                    a.emit(isa.alu("sub", 2, 2, 1, True))
+                    a.emit(isa.alu("cmp", 15, 2, 0))
+                    a.branch("jne", loop)
+                    continue
                 a.emit(isa.cheap_constant(2, i.extra))
                 loop, end = self.unique(), self.unique()
                 a.label(loop)
