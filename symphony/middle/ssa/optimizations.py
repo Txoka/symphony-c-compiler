@@ -160,6 +160,9 @@ OPTIMIZATIONS = {
     # Exchange a hot spill with an interfering register web used outside loops.
     "hot_spill_exchange": True,
 
+    # Compare degree-first coloring with coloring ordered by loop-weighted uses.
+    "loop_weighted_register_allocation": True,
+
     # Use the saved (or unneeded) link register for spills between calls.
     "link_register_hot_spills": True,
 

@@ -1108,7 +1108,6 @@ class Backend:
                 -len(group_graph[group]), -group_scores[group], min(groups[group])
             ),
         )
-        self.register_values = dict(pinned)
         callee_registers = [8, 9]
         # Guard branches may need scratch before any registers can be saved.
         if not self.target.checks_fixed_stack_growth:
@@ -1132,30 +1131,75 @@ class Backend:
         )
         if sp_frame_eligible:
             callee_registers.append(ABI.frame_pointer)
-        for group in ordered:
-            values = groups[group]
-            assigned = {
-                self.register_values[value]
-                for value in values
-                if value in self.register_values
-            }
-            if assigned:
-                register = next(iter(assigned))
-                self.register_values.update((value, register) for value in values)
-                continue
-            forbidden = {
-                self.register_values.get(other)
-                for neighbour in group_graph[group]
-                for other in groups[neighbour]
-            }
-            choices = (
-                callee_registers
-                if any(value in across_calls for value in values)
-                else [3, 4, 5, 6, *callee_registers]
-            )
-            register = next((item for item in choices if item not in forbidden), None)
-            if register is not None:
-                self.register_values.update((value, register) for value in values)
+
+        def color(order):
+            registers = dict(pinned)
+            for group in order:
+                values = groups[group]
+                assigned = {
+                    registers[value]
+                    for value in values
+                    if value in registers
+                }
+                if assigned:
+                    register = next(iter(assigned))
+                    registers.update((value, register) for value in values)
+                    continue
+                forbidden = {
+                    registers.get(other)
+                    for neighbour in group_graph[group]
+                    for other in groups[neighbour]
+                }
+                choices = (
+                    callee_registers
+                    if any(value in across_calls for value in values)
+                    else [3, 4, 5, 6, *callee_registers]
+                )
+                register = next((item for item in choices if item not in forbidden), None)
+                if register is not None:
+                    registers.update((value, register) for value in values)
+            return registers
+
+        self.register_values = color(ordered)
+        if enabled("loop_weighted_register_allocation") and not self.target.pic:
+            cfg = build_cfg(f)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            if loops:
+                references = [0] * len(groups)
+                heat = [0] * len(groups)
+                for block in cfg.blocks:
+                    depth = sum(block.label in loop.blocks for loop in loops)
+                    for item in block.instructions:
+                        for value in (*item.args, item.dst):
+                            group = group_for.get(value)
+                            if group is not None:
+                                references[group] += 1
+                                heat[group] += 10 ** depth
+                if any(
+                    heat[i] > references[i] and min(group) not in self.register_values
+                    for i, group in enumerate(groups)
+                ):
+                    weighted_order = sorted(
+                        ordered, key=lambda group: (
+                            -heat[group], -len(group_graph[group]), min(groups[group]),
+                        ),
+                    )
+                    candidate = color(weighted_order)
+
+                    def spill_cost(registers):
+                        spilled = [
+                            i for i, group in enumerate(groups) if min(group) not in registers
+                        ]
+                        return sum(heat[i] for i in spilled), sum(references[i] for i in spilled)
+
+                    old_hot, old_references = spill_cost(self.register_values)
+                    new_hot, new_references = spill_cost(candidate)
+                    # Spill references are a proxy for generated code. Require
+                    # a substantial reduction in both costs because register
+                    # moves and callee saves can offset small gains.
+                    if new_hot * 2 <= old_hot and new_references * 2 <= old_references:
+                        ordered = weighted_order
+                        self.register_values = candidate
         if enabled("hot_spill_exchange"):
             self.exchange_hot_spill(f, groups, group_graph, across_calls, pinned)
         if enabled("link_register_hot_spills") and not self.target.pic:
