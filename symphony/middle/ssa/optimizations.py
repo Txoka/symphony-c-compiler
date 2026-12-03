@@ -130,6 +130,9 @@ OPTIMIZATIONS = {
     # Share a spill slot among compatible values in a copy-related group.
     "spill_slot_coalescing": True,
 
+    # Reuse the producer for a reload directly following a spill.
+    "adjacent_spill_forwarding": True,
+
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 

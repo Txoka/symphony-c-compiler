@@ -39,6 +39,7 @@ class Backend:
         )
         self.bss_clear_unroll = None
         self.sp_frame = None
+        self.last_spill = None
         self.select_bss_sections()
 
     def unique(self):
@@ -457,6 +458,15 @@ class Backend:
             elif definition.op == "local_addr":
                 self.slot_address(self.locals[definition.extra], r)
             return
+        # A label or emitted instruction can invalidate the incoming register.
+        if self.last_spill is not None:
+            slot, source, position, label_count = self.last_spill
+            if (self.temp_offsets[v], len(self.a.code), len(self.a.labels)) == (
+                slot, position, label_count
+            ):
+                if r != source:
+                    self.a.emit(isa.mov(r, source))
+                return
         address = r if use_destination_for_address else ABI.scratch_register
         self.slot_address(self.temp_offsets[v], address)
         self.a.emit(isa.load(4, r, address))
@@ -510,8 +520,11 @@ class Backend:
                 self.a.emit(isa.mov(destination, r))
             return
         if v in self.temp_offsets:
-            self.slot_address(self.temp_offsets[v])
+            slot = self.temp_offsets[v]
+            self.slot_address(slot)
             self.a.emit(isa.store(4, 7, r))
+            if enabled("adjacent_spill_forwarding") and r != ABI.scratch_register:
+                self.last_spill = slot, r, len(self.a.code), len(self.a.labels)
 
     def u16_constant(self, value):
         seen = set()
@@ -1108,6 +1121,7 @@ class Backend:
         a.label(f.name)
         self.sp_frame = None
         self.reuse_leaf_operands = False
+        self.last_spill = None
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
