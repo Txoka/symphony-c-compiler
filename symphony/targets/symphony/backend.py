@@ -7,6 +7,8 @@ from .assembly import render_assembly
 from .strict import decode_text
 from .layout import backedge_layout
 from .config import Image, Target
+from ...middle.analysis.cfg import build_cfg
+from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.model import CompileError, align_up
 from ...middle.ssa.allocate import copy_coalescing_groups, integer_register_casts, interference_graph
 from ...middle.ssa.optimizations import enabled
@@ -952,6 +954,48 @@ class Backend:
             else:
                 self.reuse_leaf_operands = True
 
+    def exchange_hot_spill(self, function, groups, group_graph, across_calls, pinned):
+        """Exchange a hot spill with a cold register web when one blocks it."""
+        cfg = build_cfg(function)
+        loops = find_natural_loops(build_dominator_tree(cfg))
+        if not loops:
+            return
+
+        depth_by_block = {
+            block.label: sum(block.label in loop.blocks for loop in loops)
+            for block in cfg.blocks
+        }
+        depths, references = {}, {}
+        for block in cfg.blocks:
+            depth = depth_by_block[block.label]
+            for item in block.instructions:
+                for value in (*item.args, item.dst):
+                    if value is not None:
+                        depths[value] = max(depths.get(value, 0), depth)
+                        references[value] = references.get(value, 0) + 1
+        homes = [self.register_values.get(min(group)) for group in groups]
+        hotness = [max(depths.get(value, 0) for value in group) for group in groups]
+        costs = [sum(references.get(value, 0) for value in group) for group in groups]
+        for index in sorted(range(len(groups)), key=lambda i: (-hotness[i], -costs[i], i)):
+            if homes[index] is not None or not hotness[index] or groups[index] & across_calls:
+                continue
+            conflicts = {}
+            for neighbour in group_graph[index]:
+                home = homes[neighbour]
+                if home in (3, 4, 5, 6):
+                    conflicts.setdefault(home, []).append(neighbour)
+            for home, occupants in sorted(conflicts.items()):
+                if len(occupants) != 1:
+                    continue
+                cold = occupants[0]
+                if hotness[cold] != 0 or costs[cold] >= costs[index] or groups[cold] & pinned.keys():
+                    continue
+                for value in groups[cold]:
+                    del self.register_values[value]
+                self.register_values.update((value, home) for value in groups[index])
+                homes[cold], homes[index] = None, home
+                break
+
     def prepare_frame(self, f):
         """Lay out addressable objects and spill slots for live values."""
         offset = 0
@@ -1128,6 +1172,8 @@ class Backend:
             register = next((item for item in choices if item not in forbidden), None)
             if register is not None:
                 self.register_values.update((value, register) for value in values)
+        if enabled("hot_spill_exchange"):
+            self.exchange_hot_spill(f, groups, group_graph, across_calls, pinned)
         if reuse_arguments:
             self.reuse_leaf_argument_registers(
                 instructions, [groups[index] for index in ordered], graph, live_through

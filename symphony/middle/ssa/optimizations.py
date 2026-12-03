@@ -145,6 +145,9 @@ OPTIMIZATIONS = {
     # Reuse the producer for a reload directly following a spill.
     "adjacent_spill_forwarding": True,
 
+    # Exchange a hot spill with an interfering register web used outside loops.
+    "hot_spill_exchange": True,
+
     # Let device operations use allocated register operands directly.
     "direct_device_operands": True,
 
