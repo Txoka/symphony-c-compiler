@@ -105,6 +105,15 @@ static bar_value values[ELEMENT_COUNT] = {
     120, 9, 12, 6, 8, 122, 77, 32, 87, 52, 48, 4, 79, 129, 117, 29,
     121, 49, 24, 23,
 };
+#elif defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+/* Precomputed xorshift32 Fisher–Yates shuffle, seed 40343. */
+static bar_value values[ELEMENT_COUNT] = {
+    11, 19, 36, 33, 31, 27, 44, 62, 22, 38, 39, 25, 15, 48, 57, 45,
+    64, 30, 4, 58, 13, 51, 9, 5, 26, 8, 20, 14, 65, 49, 60, 12,
+    34, 40, 23, 66, 1, 18, 21, 61, 46, 32, 43, 47, 68, 10, 42, 67,
+    24, 3, 41, 50, 53, 28, 7, 16, 37, 6, 55, 56, 52, 17, 54, 29,
+    2, 63, 59, 35,
+};
 #elif SCREEN_SETTING == 64u
 /* Precomputed Fisher–Yates permutation. */
 static bar_value values[ELEMENT_COUNT] = {

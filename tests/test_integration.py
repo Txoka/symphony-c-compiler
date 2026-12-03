@@ -42,6 +42,7 @@ class RepositoryCoverageTests(unittest.TestCase):
             {
                 "quicksort.c",
                 "quicksort2.c",
+                "quicksort_16.c",
                 "quicksort_32.c",
                 "quicksort_32_fast.c",
                 "quicksort_62.c",
