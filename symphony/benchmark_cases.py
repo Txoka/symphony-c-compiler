@@ -32,6 +32,7 @@ CASES = {
     "primes.c": (),
     "quicksort.c": (),
     "quicksort2.c": (),
+    "quicksort_62.c": (),
     "towers_of_hanoi.c": (2, 0, 2, 1),
     "unbounded/game_of_life.c": (),
     "unbounded/hypercube.c": (),
@@ -42,6 +43,7 @@ CASES = {
 CONTINUOUS_CASES = frozenset({
     "quicksort.c",
     "quicksort2.c",
+    "quicksort_62.c",
     "unbounded/game_of_life.c",
     "unbounded/hypercube.c",
     "unbounded/pong.c",

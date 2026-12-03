@@ -119,12 +119,13 @@ def configure_frame_clock(machine):
     machine.time_frequency_hz = FRAME_CLOCK_FREQUENCY_HZ
 
 
-def run_current(source, inputs, max_steps, continuous=False):
+def run_current(source, inputs, max_steps, continuous=False, *, filename="<input>"):
     # Compare program execution, not dyncc's optional standalone BSS clearing
     # loop.  GCC's raw-image linker likewise leaves .bss zero-filled by the
     # loader/emulator, so assume-zeroed is the equivalent dyncc configuration.
     result = compile_source(
         source,
+        filename=str(filename),
         target=Target(
             isa="symphony", ram_size=1 << 24, bss_mode="assume-zeroed"
         ),
@@ -140,8 +141,12 @@ def run_current(source, inputs, max_steps, continuous=False):
     return len(result.image.binary), instructions
 
 
-def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuous=False):
-    objects = [toolchain.compile_and_assemble(source, tmp, name=name, optimize=optimize)]
+def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuous=False,
+            *, include_dir=None):
+    include_flags = (f"-I{include_dir}",) if include_dir is not None else ()
+    objects = [toolchain.compile_and_assemble(
+        source, tmp, name=name, optimize=optimize, extra_flags=include_flags,
+    )]
     objects += toolchain.full_runtime_objects(tmp, optimize=optimize)
     image, _symbols, entry = toolchain.link(objects, entry_symbol="main")
     load_size = toolchain.last_load_size
@@ -283,9 +288,9 @@ def main():
             step_limit = args.frame_max_steps if continuous else args.max_steps
             values = []
             for label, runner in (
-                ("SCC", lambda: run_current(source, inputs, step_limit, continuous)),
-                ("GCC -Os", lambda: run_gcc(toolchain, source, name.replace("/", "_")[:-2] + "_os", inputs, "-Os", step_limit, tmp, continuous)),
-                ("GCC -O2", lambda: run_gcc(toolchain, source, name.replace("/", "_")[:-2] + "_o2", inputs, "-O2", step_limit, tmp, continuous)),
+                ("SCC", lambda: run_current(source, inputs, step_limit, continuous, filename=path)),
+                ("GCC -Os", lambda: run_gcc(toolchain, source, name.replace("/", "_")[:-2] + "_os", inputs, "-Os", step_limit, tmp, continuous, include_dir=path.parent)),
+                ("GCC -O2", lambda: run_gcc(toolchain, source, name.replace("/", "_")[:-2] + "_o2", inputs, "-O2", step_limit, tmp, continuous, include_dir=path.parent)),
             ):
                 try:
                     values.append(runner())
