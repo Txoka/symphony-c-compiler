@@ -47,6 +47,7 @@ typedef enum {
     U_TIME_LO,
     U_TIME_HI,
     U_GETPC,
+    U_HALT,
 
     U_NAND_RR, U_OR_RR, U_AND_RR, U_NOR_RR, U_ADD_RR, U_SUB_RR,
     U_XOR_RR, U_SHL_RR, U_SHR_RR, U_SAR_RR, U_CMP_RR,
@@ -562,6 +563,8 @@ static int decode_instruction(State *s, uint32_t pc, Decoded *d) {
         d->uop = U_GETPC;
         d->a = dst(mem8(m, mask, pc + 1u) >> 4);
         d->next_pc = DYN_NEXT_PC(pc, 2u);
+    } else if (op == 0x08) {
+        d->uop = U_HALT;
     } else if (op >= 0x20 && op <= 0x3a && (op & 15u) <= 10u) {
         x = mem8(m, mask, pc + 1u);
         d->a = dst(x >> 4);  /* dst */
@@ -701,7 +704,7 @@ static PyObject *run_chunk(PyObject *self, PyObject *args) {
     {
         static void *const labels[U_COUNT] = {
             &&L_INVALID, &&L_NOP, &&L_IN, &&L_OUT_R, &&L_OUT_I, &&L_KEY,
-            &&L_SCREEN_R, &&L_SCREEN_I, &&L_TIME_LO, &&L_TIME_HI, &&L_GETPC,
+            &&L_SCREEN_R, &&L_SCREEN_I, &&L_TIME_LO, &&L_TIME_HI, &&L_GETPC, &&L_HALT,
             &&L_NAND_RR, &&L_OR_RR, &&L_AND_RR, &&L_NOR_RR, &&L_ADD_RR, &&L_SUB_RR,
             &&L_XOR_RR, &&L_SHL_RR, &&L_SHR_RR, &&L_SAR_RR, &&L_CMP_RR,
             &&L_NAND_RI, &&L_OR_RI, &&L_AND_RI, &&L_NOR_RI, &&L_ADD_RI, &&L_SUB_RI,
@@ -724,6 +727,7 @@ L_INVALID:
         PyErr_Format(PyExc_RuntimeError, "unsupported opcode %#x at %#x", d->opcode, previous);
         error = 1; goto done;
 L_NOP:      FINISH_INSN(d->next_pc);
+L_HALT:     FINISH_INSN(previous);
 L_IN:       if (queue_pop(s.inputs, &s.regs[d->a]) < 0) { error = 1; goto done; } FINISH_INSN(d->next_pc);
 L_OUT_R:    if (append_u32(s.outputs, s.regs[d->a]) < 0) { error = 1; goto done; } FINISH_INSN(d->next_pc);
 L_OUT_I:    if (append_u32(s.outputs, d->imm) < 0) { error = 1; goto done; } FINISH_INSN(d->next_pc);
@@ -811,6 +815,7 @@ dispatch:
             case U_SCREEN_I: if(append_screen(s.screen_updates,s.regs[d->a],d->imm)<0){error=1;goto done;} FINISH_INSN(d->next_pc);
             case U_TIME_LO: s.regs[d->a]=(uint32_t)s.time_value; FINISH_INSN(d->next_pc);
             case U_TIME_HI: s.regs[d->a]=(uint32_t)(s.time_value>>32); FINISH_INSN(d->next_pc);
+            case U_HALT: FINISH_INSN(previous);
             case U_GETPC: s.regs[d->a]=previous; FINISH_INSN(d->next_pc);
 
 #define SW_RR(u, expr) case u: rhs=s.regs[d->c]; s.regs[d->a]=(expr); FINISH_INSN(d->next_pc)

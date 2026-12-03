@@ -114,6 +114,8 @@ class Machine:
         next_pc = pc + 1
         if op == 0:
             pass
+        elif op == 0x08:
+            next_pc = pc
         elif op == 1:
             destination = self.read(pc + 1, 1) >> 4
             r[destination] = self.inputs.popleft() if self.inputs else 0

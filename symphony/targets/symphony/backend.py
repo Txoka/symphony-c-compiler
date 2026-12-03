@@ -1279,13 +1279,11 @@ class Backend:
                     a.emit(isa.pop(register))
                 if saves_link:
                     a.emit(isa.pop(ABI.link_register))
-                if not self.target.pic:
-                    a.label("_halt")
+                a.label("_halt")
+                if self.target.strict_isa:
                     a.branch("jmp", "_halt")
                 else:
-                    a.address(7, "_halt")
-                    a.label("_halt")
-                    a.emit(isa.jump("jmp", 7))
+                    a.emit(isa.halt())
                 terminated = True
                 # A graph rewrite may serialize another reachable block after
                 # a halt block (notably an explicit critical-edge trampoline
@@ -1377,7 +1375,7 @@ class Backend:
             for k, v in a.labels.items()
         }
         image = Image(bytes(a.code), symbols, self.target, self.frames)
-        if self.target.preset == "assembly":
+        if self.target.lowering == "asm":
             image.assembly = render_assembly(image, text_size, a.control_targets)
         elif self.target.strict_isa:
             for _ in decode_text(image.binary[:text_size], self.target):

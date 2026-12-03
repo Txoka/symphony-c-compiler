@@ -75,6 +75,7 @@ def run(
 ):
     source = source.replace("-2147483648", "(-2147483647-1)")
     target = Target(
+        isa=TEST_ISA + ("-ext" if pic or address > 0xFFFF else ""),
         ram_size=ram,
         pic=pic,
         load_address=0 if pic else address,
@@ -662,7 +663,7 @@ class ExecutionTests(unittest.TestCase):
     def test_dead_last_relocation_removes_pic_startup_fixup(self):
         result = compile_source(
             "int dead=1; int *unused=&dead; int main(void){return 7;}",
-            target=Target(pic=True),
+            target=Target(isa=TEST_ISA + "-ext", pic=True),
         )
         self.assertNotIn("relocate_globals", result.ir.dump())
         self.assertEqual(result.ir.globals, [])
@@ -710,8 +711,8 @@ class ExecutionTests(unittest.TestCase):
 
     def test_pic_binary_identical_and_reentry(self):
         source = "int x=13; int *p=&x; int main(void){return *p;}"
-        a = compile_source(source, target=Target(pic=True))
-        b = compile_source(source, target=Target(pic=True, load_address=0x10000))
+        a = compile_source(source, target=Target(isa=TEST_ISA + "-ext", pic=True))
+        b = compile_source(source, target=Target(isa=TEST_ISA + "-ext", pic=True, load_address=0x10000))
         self.assertEqual(a.image.binary, b.image.binary)
         for base in (0, 128, 0x10003, 0x21000):
             m = Machine(a.image.binary, 1 << 20, base)
@@ -1660,7 +1661,7 @@ class EncodingTests(unittest.TestCase):
             int main(void) { return f(9)+f(2)+g(1); }"""
         for pic in (False, True):
             with self.subTest(pic=pic):
-                result = compile_source(source, target=Target(pic=pic, ram_size=4096))
+                result = compile_source(source, target=Target(isa=TEST_ISA + ("-ext" if pic else ""), pic=pic, ram_size=4096))
                 start = result.image.symbols["f"]
                 end = min(
                     (offset for offset in result.image.symbols.values() if offset > start),
@@ -1843,7 +1844,7 @@ class EncodingTests(unittest.TestCase):
             }
             int (*keep)(int, int) = check;
             int main(void) { return keep((int)input(), 0); }
-        """, target=Target(preset="assembly"))
+        """, target=Target(lowering="asm"))
         body = result.image.assembly.split("\ncheck:\n", 1)[1]
         self.assertRegex(body, r"(?m)^    cmp r[3-6], r[3-6]$")
         for value, expected in ((0xFFFFFFFF, 7), (0, 13)):
@@ -1867,7 +1868,7 @@ class EncodingTests(unittest.TestCase):
                 unsigned address = (unsigned)&values[i];
                 return keep(address, 42) == address ? values[i] : 0;
             }
-        """, target=Target(preset="assembly"))
+        """, target=Target(lowering="asm"))
         body = result.image.assembly.split("\nput:\n", 1)[1]
         self.assertRegex(body, r"(?m)^    store_32 \[r[3-6]\], r[3-6]$")
         for index in (0, 1):
@@ -1983,10 +1984,10 @@ class EncodingTests(unittest.TestCase):
         machine = Machine(result.image.binary, 256)
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 37)
 
-    def test_pic_halt_is_one_repeated_register_jump(self):
-        result = compile_source("int main(void){return 42;}", target=Target(pic=True))
+    def test_pic_halt_is_a_dedicated_instruction(self):
+        result = compile_source("int main(void){return 42;}", target=Target(isa=TEST_ISA + "-ext", pic=True))
         halt = result.image.symbols["_halt"]
-        self.assertEqual(result.image.binary[halt : halt + 3], isa.jump("jmp", 7))
+        self.assertEqual(result.image.binary[halt:halt + 1], isa.halt())
         machine = Machine(result.image.binary, 1024, 0x80)
         runtime_halt = 0x80 + halt
         self.assertEqual(machine.run(runtime_halt), 42)
@@ -2196,6 +2197,7 @@ class EncodingTests(unittest.TestCase):
                 str(source),
                 "-o",
                 str(path / "demo.bin"),
+                "--target", "symphony-ext",
                 "--pic",
                 "--bss=assume-zeroed",
                 "--run",
@@ -2221,7 +2223,7 @@ class EncodingTests(unittest.TestCase):
             )
             self.assertEqual(
                 json.loads((path / "map.json").read_text())["target"]["isa"],
-                "symphony",
+                "symphony-ext",
             )
             self.assertIn("function _start", (path / "demo.ir").read_text())
 
@@ -2246,7 +2248,7 @@ class EncodingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("execution stopped", result.stdout)
 
-            for command, expected in (("scc", "symphony"), ("dcc", "dynphony")):
+            for command, expected in (("scc", "symphony"), ("dcc", "comphony")):
                 target_map = path / f"{command}.json"
                 script = (
                     f"from symphony.cli import {command}; "

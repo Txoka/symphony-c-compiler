@@ -1,4 +1,4 @@
-"""Regression tests for the strict machine-code and assembly presets."""
+"""Regression tests for target selection and instruction encodings."""
 
 from pathlib import Path
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from symphony.compiler import compile_source
-from symphony.emulator import Machine
+from symphony.emulator import Machine, native_available, native_run
 from symphony.middle.ir import ModuleIR
 from symphony.middle.model import CompileError
 from symphony.targets.symphony import Target
@@ -29,13 +29,18 @@ int main(void) {
 """
 
 
-class PresetTests(unittest.TestCase):
+class TargetTests(unittest.TestCase):
     def test_strict_controls_at_fixed_addresses(self):
         for isa in ("symphony", "dynphony"):
             with self.subTest(isa=isa):
-                result = compile_source(BRANCH, target=Target(isa=isa, preset="strict"))
-                normal = compile_source(BRANCH, target=Target(isa=isa, preset="normal"))
-                self.assertEqual(result.image.binary, normal.image.binary)
+                result = compile_source(BRANCH, target=Target(isa=isa))
+                normal = compile_source(BRANCH, target=Target(isa=isa + "-ext"))
+                halt = normal.image.symbols["_halt"]
+                self.assertEqual(normal.image.binary[halt], 0x08)
+                self.assertEqual(result.image.binary[result.image.symbols["_halt"]], 0x58)
+                extended = Machine(normal.image.binary, inputs=[7], symphony=isa == "symphony")
+                self.assertEqual(extended.run(), 7)
+                self.assertEqual(extended.pc, halt)
                 for value, expected in ((7, 11), (8, 22)):
                     machine = Machine(result.image.binary, inputs=[value],
                                       symphony=isa == "symphony")
@@ -43,26 +48,54 @@ class PresetTests(unittest.TestCase):
                     self.assertEqual(machine.outputs, [expected])
 
                 with self.assertRaisesRegex(CompileError, "exceeds the strict U16 range"):
-                    compile_source(BRANCH, target=Target(isa=isa, preset="strict",
+                    compile_source(BRANCH, target=Target(isa=isa,
                                                          load_address=0x10000))
-                for preset in ("strict", "assembly"):
+                for lowering in ("bin", "asm"):
                     with self.assertRaisesRegex(CompileError, "--pic is unsupported"):
-                        compile_source(BRANCH, target=Target(isa=isa, preset=preset, pic=True))
+                        compile_source(BRANCH, target=Target(isa=isa, lowering=lowering, pic=True))
 
                 high = compile_source("int main(void) { return 7; }",
-                                      target=Target(isa=isa, preset="assembly",
+                                      target=Target(isa=isa, lowering="asm",
                                                     load_address=0x10000))
                 self.assertIn("jmp r7  // target: _halt", high.image.assembly)
 
+    def test_extended_pic_round_trip_through_assembly(self):
+        for isa in ("symphony-ext", "comphony-ext"):
+            with self.subTest(isa=isa), tempfile.TemporaryDirectory() as directory:
+                paths = Path(directory)
+                source = paths / "test.asm"
+                obj = paths / "test.o"
+                binary = paths / "test.bin"
+                target = Target(isa=isa, lowering="asm", pic=True, load_address=0x200)
+                image = compile_source(BRANCH, target=target).image
+                self.assertIn("    halt\n", image.assembly)
+                self.assertRegex(image.assembly, r"(?m)^    j(?:e|ne) r[0-9]+  // target: [A-Za-z_]\w*$")
+                source.write_text(image.assembly)
+                flags = ["-mdynphony"] if isa == "comphony-ext" else []
+                subprocess.run([sys.executable, str(TOOLS / "symphony_as.py"), *flags,
+                                "-o", str(obj), str(source)], check=True, capture_output=True)
+                subprocess.run([sys.executable, str(TOOLS / "symphony_ld.py"),
+                                "-o", str(binary), str(obj)], check=True, capture_output=True)
+                self.assertEqual(binary.read_bytes(), image.binary)
+                machine = Machine(image.binary, load_address=0x12345, inputs=[8],
+                                  symphony=isa == "symphony-ext")
+                self.assertEqual(machine.run(), 8)
+                self.assertEqual(machine.outputs, [22])
+                if native_available(machine.symphony):
+                    native = Machine(image.binary, load_address=0x12345, inputs=[8],
+                                     symphony=machine.symphony)
+                    self.assertEqual(native_run(native), 8)
+                    self.assertEqual((native.pc, native.steps), (machine.pc, machine.steps))
+
     def test_exact_u16_boundary_and_fixed_bits(self):
-        a = Assembler(Target(isa="dynphony", preset="strict", load_address=0xFFFA))
+        a = Assembler(Target(isa="dynphony", load_address=0xFFFA))
         a.branch("je", "limit")
         a.emit(bytes(1))
         a.label("limit")
         a.finish()
         self.assertEqual(a.code, bytes.fromhex("51 0f ff ff 00"))
 
-        target = Target(preset="strict")
+        target = Target()
         for raw in ("49 0f 07 00", "51 01 00 04", "2a 12 00 00",
                     "68 10 02 00", "01 10 00 ff"):
             with self.subTest(raw=raw), self.assertRaises(CompileError):
@@ -72,7 +105,7 @@ class PresetTests(unittest.TestCase):
         for isa in ("symphony", "dynphony"):
             for addend, size, address in ((7, 4, 0xFFFF), (8, 12, 0x10008)):
                 with self.subTest(isa=isa, addend=addend):
-                    target = Target(isa=isa, preset="strict", load_address=0xFFF0)
+                    target = Target(isa=isa, load_address=0xFFF0)
                     a = Assembler(target)
                     a.address(1, "static", addend)
                     a.label("end")
@@ -88,7 +121,7 @@ class PresetTests(unittest.TestCase):
         for isa in ("symphony", "dynphony"):
             for address in (0xFFFF, 0x10000):
                 with self.subTest(isa=isa, address=address):
-                    target = Target(isa=isa, preset="strict")
+                    target = Target(isa=isa)
                     a = Assembler(target)
                     a.load_symbol(1, 1, "static")
                     a.label("end")
@@ -103,7 +136,7 @@ class PresetTests(unittest.TestCase):
         for isa in ("symphony", "dynphony"):
             for address in (0xFFFF, 0x10000):
                 with self.subTest(isa=isa, address=address):
-                    a = Assembler(Target(isa=isa, preset="strict"))
+                    a = Assembler(Target(isa=isa))
                     a.store_symbol(1, 2, "static", scratch=1)
                     a.label("end")
                     a.finish(lambda _: {"static": address})
@@ -166,9 +199,9 @@ class PresetTests(unittest.TestCase):
                 binary = paths / "test.bin"
                 c_path.write_text(source)
                 address = 0x200
-                options = ("--target", isa, "--load-address", hex(address))
+                options = ("-t", isa, "--load-address", hex(address))
                 subprocess.run([sys.executable, "-m", "symphony", str(c_path), *options,
-                                "--preset", "assembly", "-o", str(asm)],
+                                "-l", "asm", "-o", str(asm)],
                                cwd=ROOT, check=True, capture_output=True)
                 output = asm.read_text()
                 self.assertRegex(output, r"(?m)^    j(?:e|ne) [A-Za-z_]\w*$")
@@ -182,7 +215,7 @@ class PresetTests(unittest.TestCase):
                 subprocess.run([sys.executable, str(TOOLS / "symphony_ld.py"),
                                 "--load-address", hex(address), "-o", str(binary),
                                 str(obj)], check=True, capture_output=True)
-                target = Target(isa=isa, load_address=address, preset="strict",
+                target = Target(isa=isa, load_address=address,
                                 bss_mode="assume-zeroed")
                 result = compile_source(source, target=target)
                 data = binary.read_bytes()

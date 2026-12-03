@@ -31,7 +31,7 @@ def make_persistent_image(*args, **kwargs):
 class BootstrapCompilerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.compiler = build_stage0(Target(isa=TEST_ISA))
+        cls.compiler = build_stage0(Target(isa=TEST_ISA + "-ext"))
 
     def test_compiles_and_runs_example(self):
         source = Path("selfhost/examples/answer.c").read_text()

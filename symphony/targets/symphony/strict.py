@@ -69,15 +69,24 @@ def _stock_forms():
 
 
 STOCK_FORMS = _stock_forms()
+EXTENDED_FORMS = {
+    **STOCK_FORMS,
+    isa.HALT_OPCODE: Form("halt", 1),
+    **{
+        opcode: Form(name, 3, ("b",), 0x0F0000)
+        for name, opcode in isa.JUMP.items()
+    },
+}
 
 
 def decode_text(code, target):
     """Validate the executable bytes and yield offsets and assembly operands."""
+    forms = STOCK_FORMS if target.strict_isa else EXTENDED_FORMS
     offset = 0
     while offset < len(code):
         opcode = code[offset]
         address = target.load_address + offset
-        form = STOCK_FORMS.get(opcode)
+        form = forms.get(opcode)
         if form is None:
             raise CompileError(f"opcode {opcode:#04x} at {address:#x} is outside the strict ISA")
         size = target.fixed_instruction_width or form.size

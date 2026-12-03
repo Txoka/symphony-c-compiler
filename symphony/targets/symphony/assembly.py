@@ -1,4 +1,4 @@
-"""Render a fixed-address image using stock instructions and symbolic branches."""
+"""Render a target image with symbolic branches."""
 
 import re
 from collections import defaultdict
@@ -27,14 +27,15 @@ def _assembly_names(symbols):
 
 def render_assembly(image, text_size, control_targets):
     target = image.target
+    origin = 0 if target.pic else target.load_address
     names = _assembly_names(image.symbols)
     labels = defaultdict(list)
     for symbol, address in image.symbols.items():
-        labels[address - target.load_address].append(names[symbol])
+        labels[address - origin].append(names[symbol])
 
     lines = [
-        f"// {target.isa.capitalize()} at {target.load_address:#x}",
-        "// Assemble and link at this address. BSS requires zeroed RAM.",
+        f"// {target.isa.capitalize()} ({'position-independent' if target.pic else f'at {origin:#x}'})",
+        "// BSS requires zeroed RAM.",
         "// .text",
         "// .globl _start",
     ]
@@ -68,6 +69,6 @@ def render_assembly(image, text_size, control_targets):
         lines.append(f"// BSS [{start:#x}, {end:#x})")
     for offset in sorted(labels):
         if offset > image_size:
-            address = target.load_address + offset
+            address = origin + offset
             lines.extend(f"// {label} = {address:#x}" for label in labels[offset])
     return "\n".join(lines) + "\n"

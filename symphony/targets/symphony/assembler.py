@@ -41,7 +41,7 @@ class Assembler:
         position = 0
         while position < len(data):
             opcode = data[position]
-            if opcode in (0, 8):
+            if opcode in (0, isa.HALT_OPCODE):
                 size = 1
             elif opcode in (1, 3, 5, 6, 7):
                 size = 2
@@ -124,6 +124,8 @@ class Assembler:
             self.emit(placeholder)
             return
         self.address(scratch, label)
+        if self.target.lowering == "asm":
+            self.control_targets[len(self.code)] = label
         self.emit(isa.jump(op, scratch))
 
     def call(self, label):
@@ -245,6 +247,10 @@ class Assembler:
             if not changed:
                 break
 
+        self.control_targets = {
+            offset - shrink[bisect_left(offsets, offset)]: label
+            for offset, label in self.control_targets.items()
+        }
         rebuilt = bytearray()
         cursor = 0
         for fixup, size in zip(self.fixups, sizes):
@@ -276,7 +282,7 @@ class Assembler:
                     )
             else:
                 encoded = self._encode_control(fixup, target, immediate)
-                if self.target.preset == "assembly":
+                if self.target.lowering == "asm":
                     jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
                     self.control_targets[len(rebuilt) + len(encoded) - jump_width] = fixup.label
             assert len(encoded) == size

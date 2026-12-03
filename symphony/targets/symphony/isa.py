@@ -113,6 +113,13 @@ def persistent_store(address, value, immediate=False):
     )
 
 
+HALT_OPCODE = 0x08
+
+
+def halt():
+    return bytes([HALT_OPCODE])
+
+
 def counter(d):
     return bytes([7, reg(d) * 16])
 

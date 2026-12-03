@@ -428,7 +428,7 @@ class Assembler:
             return INSN_SLOT
         if mnem in ("store_32", "store_16", "store_8", "load_32", "load_16", "load_8"):
             return INSN_SLOT
-        if mnem == "nop":
+        if mnem in ("nop", "halt"):
             return INSN_SLOT
         if mnem == "mov":
             return INSN_SLOT
@@ -475,6 +475,8 @@ class Assembler:
             return len(isa.push(Register.SP))
         if mnem == "pop":
             return len(isa.pop(Register.SP))
+        if mnem == "halt":
+            return len(isa.halt())
         if mnem == "nop":
             return len(isa.mov(Register.ZR, Register.ZR))
         if mnem == "input" or mnem == "keyboard" or mnem in ("time_0", "time_1") or mnem == "counter":
@@ -598,6 +600,9 @@ class Assembler:
         if mnem == "pop":
             (r,) = operands
             return self._enc(isa.pop(parse_register_operand(r)))
+
+        if mnem == "halt":
+            return self._enc(isa.halt())
 
         if mnem == "nop":
             return self._enc(isa.mov(Register.ZR, Register.ZR))

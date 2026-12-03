@@ -201,7 +201,7 @@ def selfhost_project_image():
 def run_selfhost_benchmark(persistent, max_steps):
     """Measure Python-generated stage 0 compiling the complete C compiler."""
     stage0 = build_stage0(Target(
-        isa="symphony", ram_size=1 << 24, bss_mode="assume-zeroed"
+        isa="symphony-ext", ram_size=1 << 24, bss_mode="assume-zeroed"
     ))
     stage1, steps = compile_stage(
         stage0.image.binary, persistent, 0, max_steps, True

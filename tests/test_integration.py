@@ -99,7 +99,7 @@ def compile_and_run(source, expected, *, target=None, load_address=0, inputs=())
         target.ram_size,
         load_address,
         inputs=inputs,
-        symphony=target.isa == "symphony",
+        symphony=bool(target.fixed_instruction_width),
     )
     halt = result.image.symbols["_halt"] + (load_address if target.pic else 0)
     actual = machine.run(halt)
@@ -184,7 +184,7 @@ class CompilerIntegrationTests(unittest.TestCase):
                     ram_size=1 << 16,
                     persistent_size=256,
                     pic=True,
-                    isa=target_isa,
+                    isa=target_isa + "-ext",
                 )
                 result = compile_source(source, "native-integration.c", target)
                 address = 0x1203
@@ -240,7 +240,7 @@ class CompilerIntegrationTests(unittest.TestCase):
         compile_and_run(
             MIXED_FEATURE_PROGRAM,
             36,
-            target=Target(ram_size=1 << 20, pic=True, isa="symphony"),
+            target=Target(ram_size=1 << 20, pic=True, isa="symphony-ext"),
             load_address=0x12345,
         )
 
@@ -325,7 +325,7 @@ class CompilerIntegrationTests(unittest.TestCase):
         compile_and_run(
             MIXED_FEATURE_PROGRAM,
             36,
-            target=Target(pic=True),
+            target=Target(isa=TEST_ISA + "-ext", pic=True),
             load_address=0x2403,
         )
 

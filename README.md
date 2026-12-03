@@ -40,33 +40,39 @@ two first-class commands:
 - `scc` targets Symphony by default.
 - `dcc` targets Dynphony by default.
 
-Both accept `--target symphony` or `--target dynphony` explicitly. If
-`pycparser` is already installed, `python -m symphony` behaves like `scc`.
+Use `-t` / `--target` to choose an ISA and `-l` / `--lowering` to
+choose `bin` (the default) or `asm`.
 
-Choose the output with `--preset`. `normal` is the default and uses the
-existing extended ISA. `strict` emits a binary restricted to the stock
-Symphony instruction forms. With `--target dynphony` it uses compact encodings
-of those same forms. Both strict presets require a fixed load address and report
-an error if a conditional jump's destination exceeds `0xffff`. Unconditional
-jumps and calls can still reach higher addresses through a register.
+| Target | Instruction encoding | Instruction set |
+|---|---|---|
+| `symphony` | Fixed four-byte instructions | Base |
+| `comphony` | Compact one- to four-byte instructions | Base |
+| `symphony-ext` | Fixed four-byte instructions | Extended |
+| `comphony-ext` | Compact one- to four-byte instructions | Extended |
 
-`assembly` uses strict lowering and writes `a.asm` by default. Direct jumps
-use labels. A known target of a long register jump appears in a comment beside
-that jump. The assembly preset implies `--bss=assume-zeroed`: zero-initialized
-static objects have reserved addresses, and startup assumes their RAM is zero.
-Initialized data is emitted as one `U8` literal per byte.
+`dynphony` and `dymphony` are aliases for `comphony`, including with the
+`-ext` suffix. The extended targets add register-target conditional branches
+and the dedicated `halt` instruction (opcode `0x08`). The compiler's
+`--pic` lowering requires an extended target. Base targets require fixed
+addresses and report an error if a conditional branch destination exceeds
+`0xffff`. Unconditional jumps and calls can use a register on all targets.
+
+Assembly defaults to `a.asm` and assumes zeroed RAM for BSS. Immediate jump
+targets use labels. Labels that fit a single immediate field are resolved by
+the assembler or linker and do not change the instruction encoding. An address
+that exceeds 16 bits can require a multi-instruction sequence.
 
 Reassemble using the repository's Symphony assembler and linker:
 
 ```sh
-scc examples/demo.c --preset assembly -o demo.asm
+scc examples/demo.c -t symphony -l asm -o demo.asm
 python gcc-backend/symphony-gcc/tools/symphony_as.py -o demo.o demo.asm
 python gcc-backend/symphony-gcc/tools/symphony_ld.py -o demo.bin demo.o
 ```
 
-For Dynphony, pass `-mdynphony` to the assembler. For a nonzero load address,
-pass the same `--load-address` to the linker as to the compiler. To get the
-same bytes directly from the compiler, use `--preset strict --bss=assume-zeroed`
+For Comphony, pass `-mdynphony` to the assembler. For a fixed nonzero load
+address, use the same `--load-address` for the compiler and linker. To get
+the same bytes directly from the compiler, use `-l bin --bss=assume-zeroed`
 with the same target and load address.
 
 For long emulator runs, display live host-side instruction throughput and raise
@@ -114,7 +120,7 @@ Generate a position-independent image and execute it at another address:
 
 ```sh
 scc examples/demo.c -o demo.pic.bin \
-  --pic --run --run-address 0x12345 \
+  --target symphony-ext --pic --run --run-address 0x12345 \
   --emit-ir demo.ir --map demo.map.json
 ```
 
@@ -122,13 +128,13 @@ Compile for a fixed nonzero address, with configurable memory sizes:
 
 ```sh
 scc examples/demo.c -o demo.bin \
-  --load-address 0x10000 --ram-size 0x100000 \
+  --target symphony-ext --load-address 0x10000 --ram-size 0x100000 \
   --persistent-size 0x10000
 ```
 
 The raw file begins with the first instruction; it is **not padded to the load address**. Load the file's first byte at the selected address and begin execution there. PIC images can instead run at any address where the image fits contiguously and leaves enough room for the stack. `--run-address` only controls emulator placement. JSON maps contain absolute symbols for fixed-address images and image-relative offsets for PIC images.
 
-Run the compiler and self-host test suites against both ISAs:
+Run the compiler and self-host test suites with both instruction widths:
 
 ```sh
 make test
