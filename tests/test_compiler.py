@@ -1705,6 +1705,39 @@ class EncodingTests(unittest.TestCase):
                 self.assertEqual(machine.outputs, [int(value != 0)])
                 self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
 
+    def test_unsigned_carry_combining_requires_a_one_bit_input(self):
+        for operator, first, second in (
+            ("+", "x < a", "y < x"),
+            ("-", "a < b", "x < in"),
+        ):
+            for one_bit in (False, True):
+                with self.subTest(operator=operator, one_bit=one_bit):
+                    input_value = "input() != 0" if one_bit else "input()"
+                    source = f"""
+                        int main(void) {{
+                            unsigned a = input(), b = input(), in = {input_value};
+                            unsigned x = a {operator} b;
+                            unsigned y = x {operator} in;
+                            output(y);
+                            unsigned first = {first}, second = {second};
+                            output(first | second);
+                            return 0;
+                        }}
+                    """
+                    for a, b, raw in (
+                        (0xffffffff, 0, 1),
+                        (0x7fffffff, 0x80000000, 0xffffffff),
+                        (0x80000000, 1, 0),
+                        (0, 0xffffffff, 1),
+                    ):
+                        bit = int(raw != 0) if one_bit else raw
+                        total = a + b + bit if operator == "+" else a - b - bit
+                        with patch.dict(OPTIMIZATIONS, unsigned_carry_combining=False):
+                            baseline, _ = run(source, 0, inputs=(a, b, raw))
+                        optimized, machine = run(source, 0, inputs=(a, b, raw))
+                        self.assertEqual(machine.outputs, [total & 0xffffffff, int(not 0 <= total <= 0xffffffff)])
+                        self.assertEqual(optimized.image.binary != baseline.image.binary, one_bit)
+
     def test_unsigned_stride_loop_rotation_preserves_empty_and_nonempty_loops(self):
         source = """
             unsigned data[64];

@@ -41,7 +41,7 @@ from .middle.ssa import (
 from .middle.ssa.inline import inline_selected_functions, select_repeated_inline_candidates
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
-from .middle.ssa.algebra import fold_signed_load_bias, simplify_narrow_store_operands
+from .middle.ssa.algebra import combine_unsigned_carries, fold_signed_load_bias, simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
 )
@@ -513,6 +513,8 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     for function in module.functions:
+        if optimization_enabled("unsigned_carry_combining"):
+            combine_unsigned_carries(function)
         if optimization_enabled("signed_load_bias_folding") and optimization_enabled("unsigned_load_zero_extension"):
             fold_signed_load_bias(function)
         if optimization_enabled("sign_bit_branch_fusion"):
