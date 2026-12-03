@@ -151,6 +151,9 @@ OPTIMIZATIONS = {
     # Let device operations use allocated register operands directly.
     "direct_device_operands": True,
 
+    # Use allocated registers for comparisons whose Boolean result is consumed.
+    "allocated_comparison_operands": True,
+
     # Combine a rematerialized frame address with its constant field offset.
     "folded_frame_addresses": True,
 

@@ -856,31 +856,15 @@ class Backend:
             self.a.emit(isa.alu("lsl", r, r, shift, True))
             self.a.emit(isa.alu("asr" if t.signed else "lsr", r, r, shift, True))
 
-    def comparison(self, op, signed, immediate=None):
-        jumps = {
-            "==": "je",
-            "!=": "jne",
-            "<": "jl" if signed else "jb",
-            "<=": "jle" if signed else "jbe",
-            ">": "jg" if signed else "ja",
-            ">=": "jge" if signed else "jae",
-        }
+    def comparison(self, op, signed, left=1, right=2, *, immediate=False, result=1):
         yes, end = self.unique(), self.unique()
-        self.a.emit(
-            isa.alu(
-                "cmp",
-                15,
-                1,
-                immediate if immediate is not None else 2,
-                immediate is not None,
-            )
-        )
-        self.a.branch(jumps[op], yes)
+        self.a.emit(isa.alu("cmp", ABI.status_register, left, right, immediate))
+        self.a.branch(self.condition_jump(op, signed), yes)
         compact = enabled("compact_boolean_materialization")
-        self.a.emit(isa.mov(1, 0) if compact else isa.constant(1, 0))
+        self.a.emit(isa.mov(result, 0) if compact else isa.constant(result, 0))
         self.a.branch("jmp", end)
         self.a.label(yes)
-        self.a.emit(isa.mov(1, 1, True) if compact else isa.constant(1, 1))
+        self.a.emit(isa.mov(result, 1, True) if compact else isa.constant(result, 1))
         self.a.label(end)
 
     @staticmethod
@@ -1523,10 +1507,24 @@ class Backend:
                                 left, right = right, left
                                 immediate = value
                 if i.extra in ("==", "!=", "<", "<=", ">", ">="):
-                    self.get(left, 1)
-                    if immediate is None:
-                        self.get(right, 2)
-                    self.comparison(i.extra, i.type.signed, immediate)
+                    if enabled("allocated_comparison_operands") and enabled("direct_register_operands"):
+                        result_register = self.register_values.get(i.dst, 1)
+                        if immediate is None:
+                            lhs, rhs = self.operand_registers(left, right)
+                        else:
+                            lhs = self.operand_register(left, operand_scratch)
+                            rhs = immediate
+                    else:
+                        self.get(left, 1)
+                        lhs, rhs = 1, 2
+                        if immediate is None:
+                            self.get(right, 2)
+                        else:
+                            rhs = immediate
+                    self.comparison(
+                        i.extra, i.type.signed, lhs, rhs,
+                        immediate=immediate is not None, result=result_register,
+                    )
                 elif i.extra in ("*", "/", "%"):
                     self.get(left, 1)
                     self.get(right, 2)
