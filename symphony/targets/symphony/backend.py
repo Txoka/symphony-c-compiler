@@ -1158,6 +1158,40 @@ class Backend:
                 self.register_values.update((value, register) for value in values)
         if enabled("hot_spill_exchange"):
             self.exchange_hot_spill(f, groups, group_graph, across_calls, pinned)
+        if enabled("link_register_hot_spills") and not self.target.pic:
+            has_call = any(
+                item.op in ("call", "direct_call")
+                or (item.op == "binary" and item.extra in ("*", "/", "%"))
+                for item in instructions
+            )
+            never_returns = f.name == "_start" and all(
+                item.op not in ("return", "tailcall", "direct_tailcall") for item in instructions
+            )
+            if (has_call or never_returns) and not any(
+                item.op == "intrinsic" and item.extra == "jump" for item in instructions
+            ):
+                cfg = build_cfg(f)
+                loops = find_natural_loops(build_dominator_tree(cfg))
+                heat = {}
+                for block in cfg.blocks:
+                    depth = sum(block.label in loop.blocks for loop in loops)
+                    if depth:
+                        for item in block.instructions:
+                            for value in (*item.args, item.dst):
+                                if value in group_for:
+                                    group = group_for[value]
+                                    heat[group] = heat.get(group, 0) + 4 ** depth
+                assigned = set()
+                for index in sorted(heat, key=lambda group: (-heat[group], group)):
+                    group = groups[index]
+                    if (
+                        group & self.register_values.keys() or group & across_calls
+                        or assigned & group_graph[index]
+                    ):
+                        continue
+                    self.register_values.update((value, ABI.link_register) for value in group)
+                    assigned.add(index)
+
         if reuse_arguments:
             self.reuse_leaf_argument_registers(
                 instructions, [groups[index] for index in ordered], graph, live_through
@@ -1240,7 +1274,7 @@ class Backend:
             for instruction in instructions
         )
         saved_registers = sorted({
-            register for register in self.register_values.values() if register >= 8
+            register for register in self.register_values.values() if register in ABI.callee_saved
         })
         staged_seventh = len(f.params) >= len(ABI.argument_registers)
         self.frames[f.name] = (

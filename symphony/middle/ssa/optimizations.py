@@ -157,6 +157,9 @@ OPTIMIZATIONS = {
     # Exchange a hot spill with an interfering register web used outside loops.
     "hot_spill_exchange": True,
 
+    # Use the saved (or unneeded) link register for spills between calls.
+    "link_register_hot_spills": True,
+
     # Let device operations use allocated register operands directly.
     "direct_device_operands": True,
 
