@@ -511,7 +511,7 @@ static void restore_if_visible(
     draw_column(buffer, index, base_color(index));
 }
 
-#ifdef QUICKSORT_POST_SWAP_ONLY
+#ifdef QUICKSORT_FAST_ANIMATION
 /* A completed swap updates the presented buffer first. Repair the same
  * columns in the other buffer before its next presentation. */
 static unsigned int pending_swap[2] = { NO_INDEX, NO_INDEX };
@@ -543,7 +543,7 @@ static void visualize(
         previous = previous_highlight[1];
     }
 
-#ifdef QUICKSORT_POST_SWAP_ONLY
+#ifdef QUICKSORT_FAST_ANIMATION
     restore_if_visible(buffer, pending_swap[0], h0, h1, h2);
     restore_if_visible(buffer, pending_swap[1], h0, h1, h2);
     if (style != SCAN_HIGHLIGHTS && h1 != NO_INDEX) {
@@ -634,7 +634,7 @@ static unsigned int partition(
                  * Show impending swap.
                  */
 
-#ifndef QUICKSORT_POST_SWAP_ONLY
+#ifndef QUICKSORT_FAST_ANIMATION
                 visualize(i, j, high, SWAP_HIGHLIGHTS);
 #endif
                 tmp =
@@ -662,7 +662,7 @@ static unsigned int partition(
      */
 
     if (i != high) {
-#ifndef QUICKSORT_POST_SWAP_ONLY
+#ifndef QUICKSORT_FAST_ANIMATION
         visualize(i, high, NO_INDEX, SWAP_HIGHLIGHTS);
 #endif
         tmp =
