@@ -502,6 +502,12 @@ static void restore_if_visible(
     draw_column(buffer, index, base_color(index));
 }
 
+#ifdef QUICKSORT_FAST_ANIMATION
+/* A completed swap updates the presented buffer first. Repair the same
+ * columns in the other buffer before its next presentation. */
+static unsigned int pending_swap[2] = { NO_INDEX, NO_INDEX };
+#endif
+
 enum HighlightStyle {
     SCAN_HIGHLIGHTS,
     SWAP_HIGHLIGHTS,
@@ -527,6 +533,18 @@ static void visualize(
     if (buffer != 0u) {
         previous = previous_highlight[1];
     }
+
+#ifdef QUICKSORT_FAST_ANIMATION
+    restore_if_visible(buffer, pending_swap[0], h0, h1, h2);
+    restore_if_visible(buffer, pending_swap[1], h0, h1, h2);
+    if (style != SCAN_HIGHLIGHTS && h1 != NO_INDEX) {
+        pending_swap[0] = h0;
+        pending_swap[1] = h1;
+    } else {
+        pending_swap[0] = NO_INDEX;
+        pending_swap[1] = NO_INDEX;
+    }
+#endif
 
     /* Swapped columns already receive their new bars through the highlights. */
     for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
