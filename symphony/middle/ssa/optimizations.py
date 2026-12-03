@@ -64,6 +64,9 @@ OPTIMIZATIONS = {
     # Replace bounded decrement-to-zero indices with descending address cursors.
     "descending_pointer_recurrences": True,
 
+    # Reuse equivalent addresses and scaled indices within a block.
+    "affine_address_value_numbering": True,
+
     # Derive nearby scaled addresses from an already computed base cursor.
     "affine_address_base_sharing": True,
 

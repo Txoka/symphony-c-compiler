@@ -1,8 +1,13 @@
 """Conservative value numbering for expensive SSA expressions."""
 
+from copy import deepcopy
+
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree
+from ..analysis.profitability import live_pressure_by_block
 from ..ir import BasicBlock, Instruction
+from .copies import propagate_global_copies
+from .dce import remove_dead_values
 
 
 EXPENSIVE_BINARY = {"*", "/", "%"}
@@ -200,3 +205,89 @@ def share_affine_address_bases(function):
 
 
 __all__ = ["eliminate_common_expressions"]
+
+
+def affine_word_values(definition):
+    """Provide memoized modular affine forms and the arithmetic that produced them."""
+    word_mask = (1 << 32) - 1
+    expressions = {}
+    address_arithmetic = set()
+
+    def affine(value):
+        if value in expressions:
+            return expressions[value]
+        item = definition(value)
+        result = (0, ((value, 1),))
+        if item is not None and item.type.size == 4:
+            if item.op == "const":
+                result = (item.extra & word_mask, ())
+            elif item.op in ("copy", "cast"):
+                source = definition(item.args[0])
+                if source is not None and source.type.size == 4:
+                    result = affine(item.args[0])
+            elif item.op == "binary" and item.extra in ("+", "-", "<<"):
+                left, right = map(affine, item.args)
+                if item.extra != "<<" or (not right[1] and right[0] < 32):
+                    weights = {}
+                    if item.extra == "<<":
+                        factor = 1 << right[0]
+                        offset = left[0] * factor
+                        pairs = ((var, coefficient * factor) for var, coefficient in left[1])
+                    else:
+                        sign = -1 if item.extra == "-" else 1
+                        offset = left[0] + sign * right[0]
+                        pairs = (*left[1], *((var, sign * coefficient)
+                                     for var, coefficient in right[1]))
+                    for var, coefficient in pairs:
+                        weights[var] = (weights.get(var, 0) + coefficient) & word_mask
+                    result = (offset & word_mask, tuple(sorted(
+                        (var, coefficient) for var, coefficient in weights.items() if coefficient
+                    )))
+                    address_arithmetic.add(value)
+        expressions[value] = result
+        return result
+
+    return affine, address_arithmetic, expressions
+
+
+def share_affine_address_expressions(function, *, register_budget):
+    """Reuse equivalent word-sized address expressions within each block."""
+    definitions = {
+        item.dst: item for block in function.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    affine, address_arithmetic, expressions = affine_word_values(definitions.get)
+    for block in function.blocks:
+        for item in block.instructions:
+            if item.op in ("load", "store"):
+                affine(item.args[0])
+    replacements = {}
+    for block in function.blocks:
+        existing = {}
+        for item in block.instructions:
+            if item.dst not in address_arithmetic:
+                continue
+            key = _type_key(item.type), expressions[item.dst]
+            source = existing.setdefault(key, item.dst)
+            if source != item.dst:
+                replacements[item.dst] = source
+    if not replacements:
+        return False
+
+    original_pressure = live_pressure_by_block(function)
+    candidate = deepcopy(function)
+    for block in candidate.blocks:
+        block.instructions = [
+            Instruction("copy", item.dst, (replacements[item.dst],), item.type)
+            if item.dst in replacements else item
+            for item in block.instructions
+        ]
+    propagate_global_copies(candidate)
+    remove_dead_values(candidate)
+    if any(
+        peak > max(register_budget, original_pressure[label])
+        for label, peak in live_pressure_by_block(candidate).items()
+    ):
+        return False
+    function.blocks = candidate.blocks
+    return True
