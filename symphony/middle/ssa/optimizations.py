@@ -30,6 +30,9 @@ OPTIMIZATIONS = {
     # Replace multiply/divide/remainder by powers of two with shifts or masks.
     "strength_reduction": True,
 
+    # Replace multiplication by two signed powers of two with shifts and an add/sub.
+    "two_term_constant_multiplication": True,
+
     # Move computations proven invariant and safe from loop bodies to preheaders.
     "loop_invariant_hoisting": True,
 
