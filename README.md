@@ -80,8 +80,8 @@ Use `--memory-safety` to choose which stack and heap collision checks run.
 | Mode | Runtime collision checks |
 |---|---|
 | `off` (default) | None |
-| `dynamic` | Heap growth and variable-length stack allocations |
-| `full` (alias `on`) | Dynamic checks plus fixed frames, register saves, and outgoing stack arguments |
+| `partial` | Heap growth and variable-length stack allocations |
+| `full` (alias `on`) | Partial checks plus fixed frames, register saves, and outgoing stack arguments |
 
 With checks enabled, `malloc` returns `NULL` if extending the heap would hit
 the stack. A stack overflow stops execution with `halt` on extended targets

@@ -450,7 +450,7 @@ class ExecutionTests(unittest.TestCase):
             42,
             ram=1 << 14,
         )
-        for mode in ("dynamic", True):
+        for mode in ("partial", True):
             with self.subTest(memory_safety=mode):
                 run(
                     "int main(void){return malloc(input()) == 0;}",
@@ -975,7 +975,7 @@ class ExecutionTests(unittest.TestCase):
                   "int values[n][n]; return values[0][0];}")
         unchecked = compile_source(source).image
         self.assertNotIn("_stack_overflow", unchecked.symbols)
-        for mode in ("dynamic", True):
+        for mode in ("partial", True):
             with self.subTest(memory_safety=mode):
                 checked = compile_source(source, target=Target(memory_safety=mode)).image
                 machine = Machine(checked.binary, inputs=(65536,))
@@ -998,10 +998,10 @@ class ExecutionTests(unittest.TestCase):
                 return recurse(input()) + p[0];
             }
         """
-        dynamic = compile_source(
-            source, target=Target(memory_safety="dynamic", ram_size=8192),
+        partial = compile_source(
+            source, target=Target(memory_safety="partial", ram_size=8192),
         ).image
-        self.assertNotIn("_stack_overflow", dynamic.symbols)
+        self.assertNotIn("_stack_overflow", partial.symbols)
 
         for pic in (False, True):
             with self.subTest(pic=pic):

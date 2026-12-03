@@ -38,7 +38,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     p.add_argument("--pic", action="store_true")
     p.add_argument(
         "--memory-safety", choices=MEMORY_SAFETY_MODES, default="off",
-        help="collision checks: off (default), dynamic, or full (alias: on)",
+        help="collision checks: off (default), partial, or full (alias: on)",
     )
     p.add_argument(
         "--bss",
@@ -94,7 +94,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             bss_mode=args.bss,
             isa=args.target,
             lowering=args.lowering,
-            memory_safety="dynamic" if args.memory_safety == "dynamic" else args.memory_safety != "off",
+            memory_safety="partial" if args.memory_safety == "partial" else args.memory_safety != "off",
         )
         target.validate()
         sources = [(str(path), path.read_text()) for path in args.source]

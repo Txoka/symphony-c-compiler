@@ -12,7 +12,7 @@ ISA_ALIASES = {
     for suffix in ("", "-ext")
 }
 LOWERINGS = ("asm", "bin")
-MEMORY_SAFETY_MODES = ("off", "dynamic", "full", "on")
+MEMORY_SAFETY_MODES = ("off", "partial", "full", "on")
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class Target:
     bss_mode: str | None = None
     isa: str = "symphony"
     lowering: str = "bin"
-    memory_safety: bool | Literal["dynamic"] = False
+    memory_safety: bool | Literal["partial"] = False
 
     def __post_init__(self):
         object.__setattr__(self, "isa", ISA_ALIASES.get(self.isa, self.isa))
@@ -38,7 +38,7 @@ class Target:
 
     @property
     def checks_heap_growth(self):
-        return self.memory_safety is True or self.memory_safety == "dynamic"
+        return self.memory_safety is True or self.memory_safety == "partial"
 
     @property
     def checks_fixed_stack_growth(self):
