@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from .compiler import compile_sources
 from .targets.symphony import Target
-from .targets.symphony.config import DEFAULT_ASM_DATA_BITS, ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
+from .targets.symphony.config import MAX_ASM_DATA_BITS, ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
 from .middle.model import CompileError
 from .emulator import Machine, native_available, native_run, signed
 
@@ -36,8 +36,8 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
         help="define a preprocessor macro",
     )
     p.add_argument(
-        "--asm-data-bits", type=number, default=DEFAULT_ASM_DATA_BITS,
-        help="maximum width of packed assembly data directives in bits (default: 1024)",
+        "--asm-data-bits", type=number, default=MAX_ASM_DATA_BITS,
+        help=f"maximum width of packed assembly data directives in bits (default: {MAX_ASM_DATA_BITS})",
     )
     p.add_argument("--pic", action="store_true")
     p.add_argument(
