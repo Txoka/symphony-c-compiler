@@ -147,6 +147,7 @@ def forward_available_loads(function):
     }
     keys = {}
     wide_indexed_loads = enabled("forward_indexed_word_loads")
+    local_word_loads = enabled("forward_local_word_loads")
 
     def address_key(value):
         if value in keys:
@@ -184,24 +185,29 @@ def forward_available_loads(function):
         for index, item in enumerate(block.instructions):
             if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
                 available.clear()
-            if item.op != "load" or "volatile" in item.type.qualifiers:
+            if item.op != "load":
+                continue
+            if "volatile" in item.type.qualifiers:
+                if local_word_loads:
+                    available.clear()
                 continue
             address = address_key(item.args[0])
-            # An indexed word reload also repeats address generation, so
-            # restrict word forwarding to addresses with that extra cost.
-            if item.type.size >= 4 and not (
+            indexed = (
                 wide_indexed_loads and address[0] == "+"
                 and any(operand[0] in ("<<", "*") for operand in address[-1])
-            ):
+            )
+            word = item.type.size == 4
+            if item.type.size >= 4 and not (indexed or (word and local_word_loads)):
                 continue
             key = address, item.type
             previous = available.get(key)
-            # For word loads require a join: the saved address work is
-            # then paid on every predecessor, rather than one branch only.
-            if (
-                previous is not None and previous[0] != label
-                and (item.type.size < 4 or len(block.predecessors) > 1)
-            ):
+            if previous is None:
+                forward = False
+            elif previous[0] == label:
+                forward = word and local_word_loads
+            else:
+                forward = item.type.size < 4 or (indexed and len(block.predecessors) > 1)
+            if forward:
                 block.instructions[index] = Instruction(
                     "copy", item.dst, (previous[1],), item.type,
                 )

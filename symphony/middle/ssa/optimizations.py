@@ -117,6 +117,9 @@ OPTIMIZATIONS = {
     # Forward indexed word loads across a join if all incoming paths agree.
     "forward_indexed_word_loads": True,
 
+    # Forward repeated word loads within a straight-line block.
+    "forward_local_word_loads": True,
+
     # Promote nonescaping scalar slots initialized once after calls are inlined.
     "post_inline_private_slot_promotion": True,
 
