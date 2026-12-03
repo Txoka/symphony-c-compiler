@@ -651,3 +651,127 @@ def merge_equal_inductions(function):
             header.instructions[position:position] = copies.values()
             changed = True
     return changed
+
+
+def convert_descending_index_loops(function):
+    """Replace a bounded decrement-to-zero index with one address cursor."""
+    cfg = build_cfg(function)
+    tree = build_dominator_tree(cfg)
+    definitions = {}
+    uses = {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst] = block.label, item
+            operands = (value for _, value in item.extra) if item.op == "phi" else item.args
+            for value in operands:
+                uses.setdefault(value, []).append(item)
+
+    def defining(value):
+        return definitions.get(value, (None, None))[1]
+
+    def constant(value):
+        item = defining(value)
+        return item.extra if item is not None and item.op == "const" else None
+
+    for loop in find_natural_loops(tree):
+        header = cfg.by_label[loop.header]
+        test = header.terminator()
+        entries = [p for p in header.predecessors if p not in loop.blocks]
+        if (
+            len(entries) != 1 or test is None or test.op != "cbranch_if"
+            or test.extra[0] != "==" or test.type.size != 4
+            or cfg.label_blocks.get(test.extra[1], test.extra[1]) in loop.blocks
+        ):
+            continue
+        index, zero = test.args
+        if constant(zero) != 0:
+            index, zero = zero, index
+        phi = defining(index)
+        if (
+            constant(zero) != 0 or phi is None or phi.op != "phi"
+            or not phi.type.integer or phi.type.size != 4
+            or definitions[index][0] != header.label
+        ):
+            continue
+        entry = entries[0]
+        incoming = dict(phi.extra)
+        count = constant(incoming.get(entry))
+        updates = {incoming.get(latch) for latch, _ in loop.back_edges}
+        if count is None or count <= 0 or len(updates) != 1:
+            continue
+        update = defining(next(iter(updates)))
+        if (
+            update is None or update.op != "binary" or update.extra != "-"
+            or update.args[0] != index or constant(update.args[1]) != 1
+            or definitions[update.dst][0] == header.label
+            or any(item is not update and item is not test for item in uses[index])
+        ):
+            continue
+
+        addresses = []
+        scales = set()
+        bases = set()
+        valid = True
+        for consumer in uses.get(update.dst, ()):
+            if consumer is phi:
+                continue
+            index_value = update.dst
+            scale_uses = [consumer]
+            if (
+                consumer.op == "cast" and consumer.type.integer
+                and consumer.type.size == 4
+            ):
+                index_value = consumer.dst
+                scale_uses = uses.get(index_value, ())
+            for scale in scale_uses:
+                if (
+                    scale.op != "binary" or scale.extra != "<<"
+                    or scale.type.size != 4 or scale.args[0] != index_value
+                ):
+                    valid = False
+                    break
+                shift = constant(scale.args[1])
+                if shift is None or not 1 <= shift < 32 or count << shift > 0xffffffff:
+                    valid = False
+                    break
+                scales.add(shift)
+                for address in uses.get(scale.dst, ()):
+                    if address.op != "binary" or address.extra != "+" or address.type.size != 4:
+                        valid = False
+                        break
+                    base = address.args[1] if address.args[0] == scale.dst else address.args[0]
+                    if (
+                        base == scale.dst or base not in definitions
+                        or not tree.dominates(definitions[base][0], entry)
+                    ):
+                        valid = False
+                        break
+                    bases.add(base)
+                    addresses.append(address)
+        if not valid or not addresses or len(scales) != 1 or len(bases) != 1:
+            continue
+
+        stride = 1 << scales.pop()
+        base = bases.pop()
+        # Two distinct uses offset the preheader setup and give the cursor
+        # a chance to replace, rather than compete with, the original index.
+        if len(addresses) < 2:
+            continue
+        offset, initial, step = range(function.values, function.values + 3)
+        function.values += 3
+        _insert_before_terminator(cfg.by_label[entry], [
+            Instruction("const", offset, (), phi.type, count * stride),
+            Instruction("binary", initial, (base, offset), phi.type, "+"),
+            Instruction("const", step, (), phi.type, stride),
+        ])
+        phi.extra = tuple((label, initial if label == entry else value)
+                          for label, value in phi.extra)
+        update.args = index, step
+        test.args = index, base
+        for address in addresses:
+            address.op = "copy"
+            address.args = (update.dst,)
+            address.extra = None
+        return True
+    return False

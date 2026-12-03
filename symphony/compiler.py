@@ -39,7 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
-from .middle.ssa.induction import merge_equal_inductions
+from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions
 from .middle.ssa.algebra import simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
@@ -391,6 +391,12 @@ class Compiler:
                 if recognize_local_zero_fills(function):
                     remove_dead_values(function)
                     simplify_control_flow(function)
+                    verify(function)
+        if optimization_enabled("descending_pointer_recurrences"):
+            for function in ir.functions:
+                while convert_descending_index_loops(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
                     verify(function)
         if optimization_enabled("equivalent_induction_merging"):
             for function in ir.functions:

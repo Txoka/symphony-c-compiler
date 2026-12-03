@@ -61,6 +61,9 @@ OPTIMIZATIONS = {
     # Share equal induction values across all loop entry and latch edges.
     "equivalent_induction_merging": True,
 
+    # Replace bounded decrement-to-zero indices with descending address cursors.
+    "descending_pointer_recurrences": True,
+
     # Derive nearby scaled addresses from an already computed base cursor.
     "affine_address_base_sharing": True,
 
