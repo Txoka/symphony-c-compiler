@@ -37,6 +37,7 @@ class Assembler:
         self.target = target
         self.code = bytearray()
         self.labels = {}
+        self.local_labels = set()
         self.fixups = []
         self.control_targets = {}
         self.link_targets = {}
@@ -82,10 +83,12 @@ class Assembler:
             self.fixups.append(Fixup(len(self.code), "call_register", None, register, len(code)))
         self.emit_data(code)
 
-    def label(self, name):
+    def label(self, name, *, local=False):
         if name in self.labels:
             raise CompileError(f"duplicate backend symbol {name}")
         self.labels[name] = len(self.code)
+        if local:
+            self.local_labels.add(name)
 
     def address(self, register, label, addend=0):
         self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
@@ -187,6 +190,64 @@ class Assembler:
             ):
                 self.fixups[index] = replace(fixup, label=label)
 
+    def _clean_threaded_branches(self, removed, backedge_entries):
+        """Remove dead jump bridges and branches to the new fallthrough."""
+        entries = {
+            offset for label, offset in self.labels.items() if label not in self.local_labels
+        }
+        while True:
+            targets = entries | {
+                self.labels[fixup.label] for fixup in self.fixups
+                if fixup.offset not in removed and fixup.label in self.labels
+            }
+            next_offset = {
+                fixup.offset: fixup.offset + fixup.size
+                for fixup in self.fixups if fixup.offset in removed
+            }
+            # Retargeting can introduce a backedge whose original landing
+            # instruction was already removed. Protect its surviving entry.
+            protected = set(backedge_entries)
+            for fixup in self.fixups:
+                if fixup.kind != "branch" or fixup.offset in removed:
+                    continue
+                target = self.labels.get(fixup.label)
+                while target in next_offset:
+                    target = next_offset[target]
+                if target is not None and target < fixup.offset:
+                    protected.add(target)
+            added = set()
+            unreachable_from = None
+            for fixup in self.fixups:
+                offset = fixup.offset
+                end = offset + fixup.size
+                if offset in targets:
+                    unreachable_from = None
+                if offset in removed:
+                    if unreachable_from == offset:
+                        unreachable_from = end
+                    continue
+                if fixup.kind != "branch":
+                    unreachable_from = None
+                    continue
+                if unreachable_from == offset and offset not in targets:
+                    added.add(offset)
+                    unreachable_from = end
+                    continue
+                target = self.labels.get(fixup.label)
+                successor = end
+                while successor in next_offset:
+                    successor = next_offset[successor]
+                while target in next_offset:
+                    target = next_offset[target]
+                if offset not in protected and target == successor:
+                    added.add(offset)
+                    unreachable_from = None
+                else:
+                    unreachable_from = end if fixup.op == "jmp" else None
+            if not added:
+                return
+            removed.update(added)
+
     def _fold_branch_pairs(self):
         """Invert a conditional skip over an otherwise unreachable jump."""
         inverse = {
@@ -251,6 +312,8 @@ class Assembler:
             }
         if enabled("branch_threading"):
             self._thread_branches(fallthrough)
+        if enabled("late_branch_cleanup") and enabled("branch_fallthrough"):
+            self._clean_threaded_branches(fallthrough, backedge_entries)
         sizes = [
             0 if fixup.offset in fallthrough else
             fixup.size if self.target.pic or (

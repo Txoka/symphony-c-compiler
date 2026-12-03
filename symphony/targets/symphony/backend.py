@@ -1259,7 +1259,7 @@ class Backend:
             if op in ("param", "init_pic", "init_stack", "zero_bss", "relocate_globals"):
                 continue
             if op == "label":
-                a.label(i.extra)
+                a.label(i.extra, local=True)
                 continue
             if op == "jump":
                 a.branch("jmp", i.extra, self.leaf_scratch)

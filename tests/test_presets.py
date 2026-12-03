@@ -159,6 +159,25 @@ class TargetTests(unittest.TestCase):
                     self.assertEqual(machine.regs[4], 0x12345678)
                     self.assertEqual(machine.steps, 2 if address == 0xFFFF else 7)
 
+    def test_late_branch_cleanup_preserves_external_entries(self):
+        for local in (False, True):
+            with self.subTest(local=local):
+                a = Assembler(Target(isa="symphony"))
+                a.branch("jmp", "body")
+                a.label("bridge", local=local)
+                a.branch("jmp", "end")
+                a.label("body")
+                a.emit(bytes.fromhex("31 10 00 09"))
+                a.label("end")
+                a.finish()
+                machine = Machine(a.code, symphony=True)
+                self.assertEqual(machine.run(halt_address=a.labels["end"]), 9)
+                self.assertEqual(machine.steps, 1 if local else 2)
+                if not local:
+                    machine.pc = a.labels["bridge"]
+                    machine.step()
+                    self.assertEqual(machine.pc, a.labels["end"])
+
     def test_exact_u16_boundary_and_fixed_bits(self):
         a = Assembler(Target(isa="dynphony", load_address=0xFFFA))
         a.branch("je", "limit")

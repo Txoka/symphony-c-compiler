@@ -182,6 +182,9 @@ OPTIMIZATIONS = {
     # Bypass unconditional branches when the destination remains reachable.
     "branch_threading": True,
 
+    # Remove dead jump bridges and newly exposed fallthrough after threading.
+    "late_branch_cleanup": True,
+
     # Replace safe call-immediately-followed-by-return forms with tail calls.
     "tail_call_elimination": True,
 
