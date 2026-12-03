@@ -181,6 +181,9 @@ OPTIMIZATIONS = {
     # Share a bottom test between entry and backedges for shift-to-zero loops.
     "shift_countdown_loop_rotation": True,
 
+    # Skip a rotated shift loop’s initial test for a bounded positive outer IV.
+    "positive_shift_countdown_entry": True,
+
     # Use SP-relative fixed frames and make the frame-pointer register available.
     "stack_pointer_frames": True,
 

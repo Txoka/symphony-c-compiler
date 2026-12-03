@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from ...middle.analysis.cfg import build_cfg
+from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.ir import INVERT_COMPARISON, BasicBlock, Instruction
 from ...middle.ssa.optimizations import enabled
 from ...middle.ssa.sccp import _fold_binary
@@ -155,6 +156,67 @@ def _rotate_known_entry_loop(function):
         return True
     return False
 
+def _positive_shift_entry(cfg, header, latch, value, definitions):
+    """Prove the incoming shift value from a bounded positive outer IV."""
+    entries = [p for p in header.predecessors if p != latch.label]
+    if len(entries) != 1:
+        return False
+    incoming = cfg.by_label[entries[0]]
+    copy = next((item for item in reversed(incoming.instructions) if item.dst == value), None)
+    if copy is None or copy.op != "copy":
+        return False
+    source = copy.args[0]
+
+    def unique(value):
+        items = definitions.get(value, ())
+        return items[0] if len(items) == 1 else None
+
+    writes = definitions.get(source, ())
+    if len(writes) != 2 or any(item.op != "copy" for item in writes):
+        return False
+    initial, step_copy = writes
+    if (item := unique(initial.args[0])) is None or item.op != "const":
+        initial, step_copy = step_copy, initial
+    initial_value = unique(initial.args[0])
+    update = unique(step_copy.args[0])
+    if (
+        initial_value is None or initial_value.op != "const" or initial_value.extra <= 0
+        or update is None or update.op != "binary" or update.extra != "+"
+        or update.args[0] != source or update.type != initial.type or update.type.size != 4
+    ):
+        return False
+    step = unique(update.args[1])
+    if step is None or step.op != "const" or step.extra <= 0:
+        return False
+    dominators = build_dominator_tree(cfg)
+    for loop in find_natural_loops(dominators):
+        if incoming.label not in loop.blocks or len(loop.back_edges) != 1:
+            continue
+        backedge, head = next(iter(loop.back_edges))
+        tail = cfg.by_label[backedge]
+        test = tail.terminator()
+        if (
+            not any(item is step_copy for item in tail.instructions)
+            or test is None or test.op != "cbranch_if" or test.extra[0] != "<"
+            or test.args[0] != source or test.type != update.type
+            or cfg.label_blocks.get(test.extra[1], test.extra[1]) != head
+        ):
+            continue
+        initial_block = next(
+            block.label for block in cfg.blocks
+            if any(item is initial for item in block.instructions)
+        )
+        if initial_block in loop.blocks or not dominators.dominates(initial_block, head):
+            continue
+        bound = unique(test.args[1])
+        if bound is None or bound.op != "const" or bound.extra <= 0:
+            continue
+        limit = (1 << (31 if update.type.signed else 32)) - 1
+        if max(initial_value.extra, bound.extra - 1) + step.extra <= limit:
+            return True
+    return False
+
+
 def _rotate_shift_countdown(function):
     """Use one bottom test for a shift-to-zero loop, including zero trips."""
     cfg = build_cfg(function)
@@ -198,7 +260,12 @@ def _rotate_shift_countdown(function):
         while test_label in cfg.by_label or test_label in cfg.label_blocks:
             test_label += "_"
         body = cfg.blocks[index + 1]
-        header.instructions[-1] = Instruction("jump", extra=test_label)
+        if enabled("positive_shift_countdown_entry") and _positive_shift_entry(
+            cfg, header, latch, value, definitions,
+        ):
+            header.instructions.pop()
+        else:
+            header.instructions[-1] = Instruction("jump", extra=test_label)
         latch.instructions.pop()
         function.blocks.insert(exit_index, BasicBlock(
             test_label, [replace(branch, extra=(True, body.label))],
