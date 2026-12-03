@@ -459,7 +459,11 @@ static void draw_all(unsigned int buffer)
 
 static unsigned int base_color(unsigned int index)
 {
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u && COLOR_NORMAL == 0xFFFFFFFFu
+    return ~finalized_color[index];
+#else
     return finalized_color[index] ^ COLOR_NORMAL;
+#endif
 }
 
 static void mark_finalized(unsigned int index)
@@ -497,7 +501,13 @@ static unsigned int back_buffer;
  * time it was displayed.
  */
 
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+/* A terminator lets the restore loop carry just a cursor across draws. */
+#define HIGHLIGHT_END (NO_INDEX + 1u)
+static unsigned int previous_highlight[2][4];
+#else
 static unsigned int previous_highlight[2][3];
+#endif
 
 /* ========================================================================= */
 /* Visualization                                                             */
@@ -548,6 +558,9 @@ static void visualize(
     enum HighlightStyle style
 )
 {
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+    const unsigned int *colors = highlight_colors[style];
+#endif
     unsigned int buffer = back_buffer;
     unsigned int *previous = previous_highlight[0];
 
@@ -569,12 +582,26 @@ static void visualize(
 
     /* Swapped columns already receive their new bars through the highlights. */
 #if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
-    for (unsigned int slot = 0u; slot < 3u; ++slot)
-        restore_if_visible(buffer, previous[slot], h0, h1, h2);
+    for (;;) {
+        unsigned int index = *previous;
+        if (index == HIGHLIGHT_END)
+            break;
+        restore_if_visible(back_buffer, index, h0, h1, h2);
+        ++previous;
+    }
+    previous -= 3u;
+
+    /* Reload the buffer for each draw so it needn't live across calls. */
+    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
+        draw_column(back_buffer, h0, colors[0]);
+    if (h1 != NO_INDEX && h1 != h2)
+        draw_column(back_buffer, h1, colors[1]);
+    if (h2 != NO_INDEX)
+        draw_column(back_buffer, h2, COLOR_PIVOT);
+    buffer = back_buffer;
 #else
     for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
         restore_if_visible(buffer, *old, h0, h1, h2);
-#endif
 
     /* Later highlights have priority when indices overlap. */
     if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
@@ -583,6 +610,7 @@ static void visualize(
         draw_column(buffer, h1, highlight_colors[style][1]);
     if (h2 != NO_INDEX)
         draw_column(buffer, h2, COLOR_PIVOT);
+#endif
 
     /*
      * Remember what this particular framebuffer now contains.
@@ -872,6 +900,9 @@ int main(void)
      * Neither buffer initially contains highlights.
      */
 
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+    previous_highlight[0][3] = previous_highlight[1][3] = HIGHLIGHT_END;
+#endif
     previous_highlight[0][0] =
         NO_INDEX;
     previous_highlight[0][1] =
