@@ -62,7 +62,7 @@
 
 /* Precomputed with the same xorshift32 Fisher-Yates shuffle used below. */
 #if SCREEN_SETTING == 64u
-static unsigned int values[ELEMENT_COUNT] = {
+static unsigned short values[ELEMENT_COUNT] = {
     68, 62, 135, 199, 190, 21, 51, 198, 76, 254, 244, 4, 219, 157, 39, 34,
     5, 185, 255, 224, 173, 12, 29, 7, 123, 46, 105, 101, 158, 142, 155, 96,
     223, 91, 129, 52, 245, 112, 164, 182, 218, 215, 100, 228, 71, 152, 153, 86,
@@ -82,7 +82,7 @@ static unsigned int values[ELEMENT_COUNT] = {
     31, 35, 49, 98,
 };
 #elif SCREEN_SETTING == 255u
-static unsigned int values[ELEMENT_COUNT] = {
+static unsigned short values[ELEMENT_COUNT] = {
     504, 706, 227, 810, 576, 755, 276, 510, 119, 452, 637, 819, 313, 816, 432, 343,
     191, 469, 270, 873, 376, 534, 788, 35, 446, 946, 235, 1014, 588, 742, 240, 135,
     985, 341, 736, 934, 459, 125, 436, 554, 895, 223, 388, 421, 107, 572, 330, 670,
@@ -149,7 +149,7 @@ static unsigned int values[ELEMENT_COUNT] = {
     113, 763, 146, 373, 92, 891, 443, 1008, 172, 620, 719, 569, 134, 847, 195, 678,
 };
 #else
-static unsigned int values[ELEMENT_COUNT];
+static unsigned short values[ELEMENT_COUNT];
 #endif
 static unsigned int framebuffer[2][PIXEL_COUNT];
 
@@ -190,7 +190,7 @@ static void shuffle_values(void)
     while (length > 1u) {
         unsigned int remainder;
         unsigned int divisor;
-        unsigned int saved;
+        unsigned short saved;
         unsigned int last = length - 1u;
 
         state ^= state << 13;
@@ -530,10 +530,10 @@ static unsigned int partition(
     unsigned int high
 )
 {
-    unsigned int pivot;
+    unsigned short pivot;
     unsigned int i;
     unsigned int j;
-    unsigned int tmp;
+    unsigned short tmp;
     pivot =
         values[high];
     i =
