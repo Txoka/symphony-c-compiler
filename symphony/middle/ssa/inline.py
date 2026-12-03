@@ -505,6 +505,39 @@ def _settle(function, candidates, edges, inline_id):
     return inline_id
 
 
+def select_repeated_inline_candidates(module):
+    """Find small private callees whose removed body can offset duplication."""
+    sites, edges = _call_sites(module)
+    observable = _observable_addresses(module)
+    tail_targets = {
+        item.extra for function in module.functions for block in function.blocks
+        for item in block.instructions if item.op == "direct_tailcall"
+    }
+    result = set()
+    for function in module.functions:
+        name = function.name
+        call_list = sites[name]
+        if len(call_list) < 2 or name in observable or name in tail_targets or name == "_start":
+            continue
+        if any(_reaches(edges, name, caller.name) or name == caller.name
+               for caller, _, _ in call_list):
+            continue
+        body = [
+            item for block in function.blocks for item in block.instructions
+            if item.op not in ("label", "param", "return")
+        ]
+        if any(item.op in ("startup", "halt", "direct_call", "direct_tailcall", "call", "tailcall")
+               for item in body):
+            continue
+        # Each clone pays for its body but loses the call and its argument
+        # transfers. Exact linked size, including unrolling, is checked later.
+        call_cost = 2 + len(function.params)
+        if (len(call_list) - 1) * len(body) > len(call_list) * call_cost:
+            continue
+        result.add(name)
+    return result
+
+
 def inline_single_call_functions(module):
     """Inline each candidate into its caller, splicing a true SSA clone
     of the callee's blocks directly into the caller's block list.
@@ -519,8 +552,13 @@ def inline_single_call_functions(module):
     reaches it, exactly the bug that motivated this ordering.
     """
     candidates = _select_candidates(module)
-    if not candidates:
+    return inline_selected_functions(module, candidates)
+
+
+def inline_selected_functions(module, names):
+    if not names:
         return False
+    candidates = {f.name: f for f in module.functions if f.name in names}
 
     _, edges = _call_sites(module)
     settled = set()

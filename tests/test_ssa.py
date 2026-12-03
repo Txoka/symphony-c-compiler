@@ -1068,6 +1068,29 @@ class InlineTestsContinued(unittest.TestCase):
             7,
         )
 
+    def test_size_aware_inlining_removes_a_repeated_small_callee(self):
+        from symphony.compiler import compile_source
+
+        source = """
+            #include <symphony.h>
+            int increment(int x) { return x + 1; }
+            int main(void) {
+                int x = input();
+                int y = input();
+                return increment(x) + increment(y) + increment(x ^ y);
+            }
+        """
+        target = Target(isa="symphony")
+        with patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False):
+            baseline = compile_source(source, target=target)
+        optimized = compile_source(source, target=target)
+        self.assertIn("increment", baseline.image.symbols)
+        self.assertNotIn("increment", optimized.image.symbols)
+        self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
+        machine = Machine(optimized.image.binary, symphony=True, inputs=(3, 5))
+        machine.run(optimized.image.symbols["_halt"])
+        self.assertEqual(machine.regs[1], 17)
+
     def test_multiple_call_sites_are_not_inlined(self):
         self.assertEqual(
             _run(

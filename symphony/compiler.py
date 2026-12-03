@@ -38,6 +38,7 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.inline import inline_selected_functions, select_repeated_inline_candidates
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
 from .middle.ssa.algebra import fold_signed_load_bias, simplify_narrow_store_operands
@@ -433,24 +434,22 @@ class Compiler:
                     verify(function)
         remove_unreachable_symbols(ir)
 
-        candidate = deepcopy(ir)
-        unrolled = False
-        for function in candidate.functions:
-            unrolled |= unroll_known_trip_loops(function)
-        if unrolled:
-            for function in candidate.functions:
-                sparse_conditional_constant_propagation(function)
-                verify(function)
-                propagate_global_copies(function)
-                verify(function)
-                remove_dead_values(function)
-                verify(function)
-                simplify_control_flow(function)
-                verify(function)
-            remove_unreachable_symbols(candidate)
-            ir, image = _select_unrolled_image(ir, candidate, self.target)
-        else:
-            image = _finalize_module(ir, self.target)
+        names = (
+            select_repeated_inline_candidates(ir)
+            if optimization_enabled("size_aware_repeated_inlining") else ()
+        )
+        alternative = deepcopy(ir) if names else None
+        ir, image = _finalize_with_unrolling(ir, self.target)
+        if alternative is not None:
+            inline_selected_functions(alternative, names)
+            _cleanup_specialized_module(alternative)
+            try:
+                alternative, alternative_image = _finalize_with_unrolling(alternative, self.target)
+            except ConditionalBranchRangeError:
+                pass
+            else:
+                if len(alternative_image.binary) <= len(image.binary):
+                    ir, image = alternative, alternative_image
         return Compilation(
             frontend.parsed,
             frontend.typed,
@@ -467,6 +466,30 @@ def compile_sources(sources, target=None, include_dirs=(), defines=()):
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
     return Compiler(frontend, target).compile_project(sources)
+
+
+def _cleanup_specialized_module(module):
+    for function in module.functions:
+        sparse_conditional_constant_propagation(function)
+        verify(function)
+        propagate_global_copies(function)
+        verify(function)
+        remove_dead_values(function)
+        verify(function)
+        simplify_control_flow(function)
+        verify(function)
+    remove_unreachable_symbols(module)
+
+
+def _finalize_with_unrolling(module, target):
+    candidate = deepcopy(module)
+    unrolled = False
+    for function in candidate.functions:
+        unrolled |= unroll_known_trip_loops(function)
+    if unrolled:
+        _cleanup_specialized_module(candidate)
+        return _select_unrolled_image(module, candidate, target)
+    return module, _finalize_module(module, target)
 
 
 def _select_unrolled_image(baseline, candidate, target):
