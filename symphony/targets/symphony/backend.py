@@ -769,10 +769,12 @@ class Backend:
             self.a.emit(isa.cheap_constant(7, offset))
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, 7))
         self.a.emit(isa.load(type_.size, destination, 7))
-        self.normalize(destination, type_)
+        self.normalize(destination, type_, zero_extended=True)
 
-    def normalize(self, r, t):
+    def normalize(self, r, t, *, zero_extended=False):
         if t.kind == "int" and t.size < 4:
+            if zero_extended and not t.signed and enabled("unsigned_load_zero_extension"):
+                return
             shift = 32 - t.size * 8
             self.a.emit(isa.alu("lsl", r, r, shift, True))
             self.a.emit(isa.alu("asr" if t.signed else "lsr", r, r, shift, True))
@@ -1217,7 +1219,7 @@ class Backend:
                 else:
                     address_register = self.operand_register(i.args[0], result_register)
                     a.emit(isa.load(i.type.size, result_register, address_register))
-                self.normalize(result_register, i.type)
+                self.normalize(result_register, i.type, zero_extended=True)
             elif op == "store":
                 address, value = i.args
                 definition = self.rematerialized.get(address)

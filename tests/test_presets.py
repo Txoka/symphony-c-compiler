@@ -122,6 +122,27 @@ class TargetTests(unittest.TestCase):
                             self.assertEqual(machine.pc, origin)
                             self.assertEqual(machine.regs[13], origin + asm.labels["resume"])
 
+    def test_unsigned_narrow_load_uses_implicit_zero_extension(self):
+        for kind, expected in (("unsigned", 0xFFFF), ("signed", 0xFFFFFFFF)):
+            for optimize in (False, True):
+                with self.subTest(kind=kind, optimize=optimize), patch.dict(
+                    OPTIMIZATIONS, unsigned_load_zero_extension=optimize,
+                ):
+                    source = f"""
+                        unsigned input(void);
+                        {kind} short table[2] = {{1, 0xFFFF}};
+                        int main(void) {{ return table[input() & 1]; }}
+                    """
+                    image = compile_source(source, target=Target(lowering="asm")).image
+                    shift = "asr" if kind == "signed" else "lsr"
+                    has_extension = any(
+                        line.strip().startswith(shift + " ") and line.endswith(", 0x10")
+                        for line in image.assembly.splitlines()
+                    )
+                    self.assertEqual(has_extension, kind == "signed" or not optimize)
+                    machine = Machine(image.binary, inputs=[1], symphony=True)
+                    self.assertEqual(machine.run(), expected)
+
     def test_exact_u16_boundary_and_fixed_bits(self):
         a = Assembler(Target(isa="dynphony", load_address=0xFFFA))
         a.branch("je", "limit")

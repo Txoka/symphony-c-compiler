@@ -139,6 +139,9 @@ OPTIMIZATIONS = {
     # Feed ALU comparisons and memory operations from allocated registers.
     "direct_register_operands": True,
 
+    # Use the zero extension already provided by unsigned narrow loads.
+    "unsigned_load_zero_extension": True,
+
     # Materialize Boolean results using single-instruction constants.
     "compact_boolean_materialization": True,
 
