@@ -615,7 +615,7 @@ static unsigned int partition(
 
 #ifdef QUICKSORT_FAST_ANIMATION
         /* Sample scans. Completed swaps are still shown individually. */
-        if (((j - low) & 3u) == 0u)
+        if (((j - low) & 7u) == 0u)
 #endif
             visualize(j, i, high, SCAN_HIGHLIGHTS);
         if (values[j] < pivot) {
