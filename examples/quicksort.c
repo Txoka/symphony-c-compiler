@@ -4,9 +4,9 @@
 /* Configuration                                                             */
 /* ========================================================================= */
 
-#ifdef QUICKSORT_FIXED_62
+#ifdef QUICKSORT_FIXED_SCREEN_SETTING
 #undef SCREEN_SETTING
-#define SCREEN_SETTING 62u
+#define SCREEN_SETTING QUICKSORT_FIXED_SCREEN_SETTING
 typedef unsigned char bar_value;
 #else
 #ifndef SCREEN_SETTING
@@ -72,7 +72,7 @@ typedef QUICKSORT_VALUE_TYPE bar_value;
 /* Data                                                                      */
 /* ========================================================================= */
 
-#if defined(QUICKSORT_FIXED_62)
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 62u
 /* Precomputed xorshift32 Fisher–Yates shuffle, seed 84435. */
 static bar_value values[ELEMENT_COUNT] = {
     90, 3, 193, 29, 176, 218, 241, 25, 201, 85, 97, 167, 17, 1, 61, 166,
@@ -91,6 +91,19 @@ static bar_value values[ELEMENT_COUNT] = {
     180, 186, 27, 55, 40, 107, 188, 99, 64, 88, 127, 197, 156, 207, 58, 102,
     145, 98, 60, 157, 171, 146, 242, 48, 144, 49, 199, 223, 220, 34, 228, 229,
     243, 143, 246, 74, 44, 185, 238, 26, 121, 106, 198, 79,
+};
+#elif defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+/* Precomputed xorshift32 Fisher–Yates shuffle, seed 84435. */
+static bar_value values[ELEMENT_COUNT] = {
+    73, 94, 60, 10, 120, 18, 29, 76, 50, 16, 79, 11, 91, 82, 12, 72,
+    128, 103, 132, 30, 118, 95, 123, 53, 90, 129, 116, 35, 84, 9, 23, 85,
+    71, 45, 64, 7, 56, 80, 4, 88, 36, 78, 21, 127, 27, 122, 5, 69,
+    3, 74, 1, 28, 22, 17, 125, 111, 110, 58, 38, 31, 114, 26, 68, 63,
+    54, 8, 77, 124, 81, 87, 43, 131, 41, 25, 121, 62, 47, 33, 37, 107,
+    14, 117, 93, 112, 65, 44, 105, 86, 92, 6, 101, 59, 126, 13, 108, 102,
+    83, 32, 52, 57, 39, 51, 99, 70, 113, 100, 115, 97, 42, 130, 89, 48,
+    40, 61, 104, 15, 34, 98, 19, 109, 24, 75, 20, 2, 49, 119, 66, 106,
+    46, 96, 67, 55,
 };
 #elif SCREEN_SETTING == 64u
 /* Precomputed Fisher–Yates permutation. */
@@ -200,7 +213,7 @@ static unsigned int finalized_color[ELEMENT_COUNT];
 /* Array initialization                                                      */
 /* ========================================================================= */
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_SCREEN_SETTING)
 static unsigned int rng_state = RANDOM_SEED;
 
 static void initialize_values(void)
@@ -790,7 +803,7 @@ int main(void)
         3u
     );
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_SCREEN_SETTING)
     initialize_values();
     shuffle_values();
 #endif
