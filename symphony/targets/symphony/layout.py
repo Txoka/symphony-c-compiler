@@ -7,6 +7,7 @@ from ...middle.analysis.dominance import build_dominator_tree, find_natural_loop
 from ...middle.ir import INVERT_COMPARISON, BasicBlock, Instruction
 from ...middle.ssa.optimizations import enabled
 from ...middle.ssa.sccp import _fold_binary
+from ...middle.ssa.value_numbering import affine_word_values
 
 
 CONDITIONAL = ("branch_if", "cbranch_if")
@@ -150,7 +151,34 @@ def _rotate_known_entry_loop(function):
             if item is None or item.op != "const":
                 break
             operands.append(item.extra)
-        if len(operands) != 2 or _fold_binary(operator, *operands, branch.type) != 0:
+        known_entry = len(operands) == 2 and _fold_binary(operator, *operands, branch.type) == 0
+        if (
+            not known_entry and enabled("affine_loop_entry_tests")
+            and branch.type.size == 4 and operator in ("==", "!=")
+        ):
+            def unique(value):
+                items = definitions.get(value, ())
+                return items[0] if len(items) == 1 else None
+
+            affine, _, _ = affine_word_values(unique)
+
+            def incoming(value):
+                item = values.get(value)
+                if item is not None and item.op == "copy":
+                    return affine(item.args[0])
+                return affine(value)
+
+            left, right = map(incoming, branch.args)
+            # After SSA destruction, a leaf with multiple definitions
+            # could change between the preheader and the comparison.
+            stable = all(
+                (leaf := unique(value)) is not None
+                and leaf.op in ("local_addr", "global_addr", "param")
+                for value, _ in left[1]
+            )
+            if stable and left[1] == right[1]:
+                known_entry = (left[0] != right[0]) if operator == "==" else (left[0] == right[0])
+        if not known_entry:
             continue
         header.instructions.pop()
         latch.instructions[-1] = replace(

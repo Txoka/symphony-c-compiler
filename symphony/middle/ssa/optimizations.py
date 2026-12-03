@@ -229,6 +229,9 @@ OPTIMIZATIONS = {
     # Move a loop test to the latch when its initial outcome is known.
     "known_entry_loop_rotation": True,
 
+    # Prove entry comparisons between affine expressions of the same base.
+    "affine_loop_entry_tests": True,
+
     # Share a bottom test between entry and backedges for shift-to-zero loops.
     "shift_countdown_loop_rotation": True,
 
