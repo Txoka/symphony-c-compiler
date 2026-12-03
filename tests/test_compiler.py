@@ -754,6 +754,34 @@ class ExecutionTests(unittest.TestCase):
             0x10100,
         )
 
+    def test_counted_local_zero_fill_stays_within_the_array(self):
+        source = """
+            int main(void) {
+                unsigned char bytes[16];
+                bytes[0] = 3;
+                bytes[15] = 7;
+                for (int i = 1; i < 15; ++i) bytes[i] = 0;
+                int index = input();
+                return bytes[0] + bytes[15] + bytes[index];
+            }
+        """
+        for index, expected in ((0, 13), (8, 10), (15, 17)):
+            run(source, expected, inputs=(index,))
+
+    def test_private_aggregate_byte_facts_respect_join_and_escape(self):
+        source = """
+            struct pair { unsigned short a, b; };
+            void change(struct pair *p, int value) { p->b = value; }
+            int main(void) {
+                unsigned int x = input();
+                struct pair p = {12, 9};
+                if (x != 0) change(&p, x);
+                return p.a + p.b;
+            }
+        """
+        for inputs, expected in (((0,), 21), ((1,), 13), ((65535,), 65547)):
+            run(source, expected, inputs=inputs)
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {
