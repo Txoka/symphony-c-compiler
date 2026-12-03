@@ -9,6 +9,7 @@ from .layout import backedge_layout
 from .config import Image, Target
 from ...middle.model import CompileError, align_up
 from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
+from ...middle.ssa.optimizations import enabled
 
 
 class Backend:
@@ -36,7 +37,7 @@ class Backend:
         return f"@backend.{self.private_id}"
 
     def _order_bss(self, globals_):
-        if self.target.pic:
+        if self.target.pic or not enabled("small_bss_first"):
             return globals_
         # A large reservation can consume the whole immediate address range.
         # Keep small objects ahead of it while preserving each group's order.
@@ -442,6 +443,9 @@ class Backend:
         self.a.emit(isa.load(4, r, address))
 
     def operand_register(self, value, scratch):
+        if not enabled("direct_register_operands"):
+            self.get(value, scratch)
+            return scratch
         definition = self.rematerialized.get(value)
         if definition is not None and definition.op == "const" and definition.extra == 0:
             return 0
@@ -452,6 +456,19 @@ class Backend:
         return register
 
     def operand_registers(self, left, right):
+        if not enabled("direct_register_operands"):
+            if self.register_values.get(right) == 1:
+                if self.register_values.get(left) == 2:
+                    self.a.emit(isa.mov(ABI.scratch_register, 2))
+                    self.a.emit(isa.mov(2, 1))
+                    self.a.emit(isa.mov(1, ABI.scratch_register))
+                else:
+                    self.get(right, 2)
+                    self.get(left, 1)
+            else:
+                self.get(left, 1)
+                self.get(right, 2)
+            return 1, 2
         left_scratch = 2 if self.register_values.get(right) == 1 else 1
         left_register = self.operand_register(left, left_scratch)
         right_register = self.operand_register(right, 1 if left_register == 2 else 2)
@@ -560,6 +577,17 @@ class Backend:
                 self.get(value, source, use_destination_for_address=True)
             self.a.emit(isa.push(source))
 
+        if not enabled("parallel_call_arguments"):
+            registers = ABI.argument_registers[:len(arguments)]
+            for value in arguments[:register_count]:
+                self.get(value, ABI.status_register, use_destination_for_address=True)
+                self.a.emit(isa.push(ABI.status_register))
+            if indirect_target is not None:
+                self.get(indirect_target, ABI.call_target_register, use_destination_for_address=True)
+            for register in reversed(registers):
+                self.a.emit(isa.pop(register))
+            return len(stack_arguments)
+
         pending = {}
         for destination, value in zip(ABI.argument_registers, arguments):
             source = self.register_values.get(value)
@@ -648,10 +676,11 @@ class Backend:
             )
         )
         self.a.branch(jumps[op], yes)
-        self.a.emit(isa.mov(1, 0))
+        compact = enabled("compact_boolean_materialization")
+        self.a.emit(isa.mov(1, 0) if compact else isa.constant(1, 0))
         self.a.branch("jmp", end)
         self.a.label(yes)
-        self.a.emit(isa.mov(1, 1, True))
+        self.a.emit(isa.mov(1, 1, True) if compact else isa.constant(1, 1))
         self.a.label(end)
 
     @staticmethod
@@ -795,12 +824,14 @@ class Backend:
         # passes its arguments in registers. Indirect call setup can push a
         # temporary, and stack parameters and dynamic locals need a stable fp.
         sp_frame_eligible = (
-            self.temp_base + 4 * len(live_values) <= 0xFFFF
+            enabled("stack_pointer_frames")
+            and self.temp_base + 4 * len(live_values) <= 0xFFFF
             and len(f.params) <= len(ABI.argument_registers)
             and all(
                 item.op not in ("stack_mark", "stack_alloc", "stack_restore", "call", "tailcall")
                 and (item.op not in ("direct_call", "direct_tailcall")
-                     or len(item.args) <= len(ABI.argument_registers))
+                     or (len(item.args) <= len(ABI.argument_registers)
+                         and (not item.args or enabled("parallel_call_arguments"))))
                 for item in instructions
             )
         )
@@ -833,6 +864,8 @@ class Backend:
         # The same interference checks that made a web safe to coalesce
         # in a register also let an entirely spilled web share one word.
         spilled = [group for group in groups if not (group & self.register_values.keys())]
+        if not enabled("spill_slot_coalescing"):
+            spilled = [(value,) for group in spilled for value in sorted(group)]
         self.temp_offsets = {
             value: self.temp_base + 4 * (slot + 1)
             for slot, group in enumerate(spilled)
@@ -877,7 +910,10 @@ class Backend:
         frame = self.prepare_frame(f)
         if ABI.frame_pointer in self.register_values.values():
             self.sp_frame = frame
-        instructions = backedge_layout(f, self.register_values)
+        instructions = (
+            backedge_layout(f, self.register_values)
+            if enabled("loop_backedge_layout") else f.instructions
+        )
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
             instruction.op in ("return", "tailcall", "direct_tailcall")
@@ -1070,7 +1106,8 @@ class Backend:
             elif op == "load":
                 result_register = self.register_values.get(i.dst, 1)
                 address = self.rematerialized.get(i.args[0])
-                if not self.target.pic and address is not None and address.op == "global_addr":
+                if (enabled("absolute_symbolic_loads") and not self.target.pic
+                        and address is not None and address.op == "global_addr"):
                     a.load_symbol(i.type.size, result_register, address.extra)
                 else:
                     address_register = self.operand_register(i.args[0], result_register)
@@ -1079,7 +1116,8 @@ class Backend:
             elif op == "store":
                 address, value = i.args
                 definition = self.rematerialized.get(address)
-                if not self.target.pic and definition is not None and definition.op == "global_addr":
+                if (enabled("absolute_symbolic_stores") and not self.target.pic
+                        and definition is not None and definition.op == "global_addr"):
                     value_register = self.operand_register(value, 2)
                     scratch = 2 if value_register == 1 else 1
                     a.store_symbol(i.type.size, value_register, definition.extra, scratch)

@@ -1,5 +1,7 @@
 """Dynphony instruction names and encoders; Symphony pads them to four bytes. All immediates are U16."""
 
+from ...middle.ssa.optimizations import enabled
+
 from .registers import (
     REGISTER_NAMES,
     REGISTERS_BY_NAME,
@@ -196,6 +198,6 @@ def cheap_constant(r, value):
     magnitude = (-value) & 0xFFFFFFFF
     if magnitude <= 0xFFFF:
         return alu("sub", r, 0, magnitude, True)
-    if value & 0xFFFF == 0:
+    if value & 0xFFFF == 0 and enabled("short_high_half_constants"):
         return mov(r, value >> 16, True) + alu("lsl", r, r, 16, True)
     return constant(r, value)

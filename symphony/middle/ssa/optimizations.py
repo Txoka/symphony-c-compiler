@@ -1,4 +1,4 @@
-"""User-adjustable SSA optimization settings and their complete reference.
+"""User-adjustable compiler optimization settings and their complete reference.
 
 Boolean entries are independent optimization toggles unless their comment
 states a dependency. Numeric entries are sliders consumed by the named pass.
@@ -114,6 +114,52 @@ OPTIMIZATIONS = {
     # Represent read-only scalar parameters as incoming SSA values rather than
     # repeated stack/local loads.
     "readonly_parameter_promotion": True,
+
+    # Promote non-escaping writable scalar parameters during SSA construction.
+    "writable_parameter_promotion": True,
+
+    # Lower branch-only logical operators directly as short-circuit branches.
+    "short_circuit_branch_lowering": True,
+
+    # Coalesce pointer/integer casts that preserve every bit of a word.
+    "word_address_cast_coalescing": True,
+
+    # Share a spill slot among compatible values in a copy-related group.
+    "spill_slot_coalescing": True,
+
+    # Rotate eligible loop backedges after register allocation.
+    "loop_backedge_layout": True,
+
+    # Use SP-relative fixed frames and make the frame-pointer register available.
+    "stack_pointer_frames": True,
+
+    # Group small BSS objects ahead of large reservations.
+    "small_bss_first": True,
+
+    # Feed ALU comparisons and memory operations from allocated registers.
+    "direct_register_operands": True,
+
+    # Materialize Boolean results using single-instruction constants.
+    "compact_boolean_materialization": True,
+
+    # Resolve word constants with a zero low half using two instructions.
+    "short_high_half_constants": True,
+
+    # Set up outgoing register arguments as parallel moves where possible.
+    "parallel_call_arguments": True,
+
+    # Use a single U16 immediate for a fixed symbolic address where it fits.
+    "symbolic_address_relaxation": True,
+
+    # Use an absolute U16 memory operand for eligible fixed symbols.
+    "absolute_symbolic_loads": True,
+    "absolute_symbolic_stores": True,
+
+    # Remove jumps to fallthrough and invert eligible conditional jump pairs.
+    "branch_fallthrough": True,
+
+    # Bypass unconditional branches when the destination remains reachable.
+    "branch_threading": True,
 
     # Replace safe call-immediately-followed-by-return forms with tail calls.
     "tail_call_elimination": True,

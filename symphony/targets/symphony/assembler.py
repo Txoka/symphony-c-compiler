@@ -4,6 +4,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, replace
 
 from ...middle.model import CompileError
+from ...middle.ssa.optimizations import enabled
 from . import isa
 from .abi import ABI
 
@@ -211,15 +212,20 @@ class Assembler:
             if fixup.kind == "branch" and fixup.label in self.labels
             and self.labels[fixup.label] < fixup.offset
         }
-        fallthrough = self._fold_branch_pairs() | {
-            fixup.offset for fixup in self.fixups
-            if fixup.kind == "branch" and fixup.offset not in backedge_entries
-            and self.labels.get(fixup.label) == fixup.offset + fixup.size
-        }
-        self._thread_branches(fallthrough)
+        fallthrough = set()
+        if enabled("branch_fallthrough"):
+            fallthrough = self._fold_branch_pairs() | {
+                fixup.offset for fixup in self.fixups
+                if fixup.kind == "branch" and fixup.offset not in backedge_entries
+                and self.labels.get(fixup.label) == fixup.offset + fixup.size
+            }
+        if enabled("branch_threading"):
+            self._thread_branches(fallthrough)
         sizes = [
             0 if fixup.offset in fallthrough else
-            fixup.size if self.target.pic else short_sizes[fixup.kind]
+            fixup.size if self.target.pic or (
+                fixup.kind == "address" and not enabled("symbolic_address_relaxation")
+            ) else short_sizes[fixup.kind]
             for fixup in self.fixups
         ]
 

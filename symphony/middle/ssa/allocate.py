@@ -1,6 +1,7 @@
 """CFG liveness and interference analysis for SSA register allocation."""
 
 from ..analysis.cfg import build_cfg
+from .optimizations import enabled
 
 
 def _word_address_casts(instructions):
@@ -109,7 +110,9 @@ def copy_coalescing_groups(function, values, graph, pinned=None):
     # value ordering makes generated code reproducible across Python versions.
     weights = {}
     instructions = function.instructions
-    word_casts = _word_address_casts(instructions)
+    word_casts = (
+        _word_address_casts(instructions) if enabled("word_address_cast_coalescing") else set()
+    )
     for instruction in instructions:
         if (
             instruction.dst in values

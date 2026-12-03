@@ -5,11 +5,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import product
+from unittest.mock import patch
 
 from symphony.compiler import compile_source
 from symphony.emulator import Machine, native_available, native_run
 from symphony.middle.ir import ModuleIR
 from symphony.middle.model import CompileError
+from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.targets.symphony import Target
 from symphony.targets.symphony.assembler import Assembler
 from symphony.targets.symphony.backend import Backend
@@ -147,8 +150,11 @@ class TargetTests(unittest.TestCase):
                     self.assertEqual(machine.read(address, 1), 42)
 
     def test_mixed_call_arguments_preserve_cycles_and_indirect_target(self):
-        for indirect_target in (None, 3):
-            with self.subTest(indirect_target=indirect_target):
+        for indirect_target, parallel in product((None, 3), (False, True)):
+            with (
+                self.subTest(indirect_target=indirect_target, parallel=parallel),
+                patch.dict(OPTIMIZATIONS, parallel_call_arguments=parallel),
+            ):
                 backend = Backend(ModuleIR([], []), Target(isa="dynphony"))
                 backend.register_values = {1: 1, 2: 2, 3: 3, 7: 7}
                 backend.rematerialized = {}

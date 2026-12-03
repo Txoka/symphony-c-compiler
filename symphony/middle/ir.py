@@ -233,7 +233,11 @@ class Lowerer:
 
     def branch_expr(self, node, target, truthy=True):
         """Consume a condition as control flow without producing a Boolean value."""
-        if node.op == "bool_cast":
+        from .ssa.optimizations import enabled
+
+        if not enabled("short_circuit_branch_lowering"):
+            self.branch(self.expr(node), target, truthy)
+        elif node.op == "bool_cast":
             self.branch_expr(node.children[0], target, truthy)
         elif node.op == "unary" and node.value == "!":
             self.branch_expr(node.children[0], target, not truthy)
