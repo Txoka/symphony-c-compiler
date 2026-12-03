@@ -556,8 +556,13 @@ static void visualize(
 #endif
 
     /* Swapped columns already receive their new bars through the highlights. */
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+    for (unsigned int slot = 0u; slot < 3u; ++slot)
+        restore_if_visible(buffer, previous[slot], h0, h1, h2);
+#else
     for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
         restore_if_visible(buffer, *old, h0, h1, h2);
+#endif
 
     /* Later highlights have priority when indices overlap. */
     if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
