@@ -595,7 +595,11 @@ static unsigned int partition(
          * orange = pivot
          */
 
-        visualize(j, i, high, SCAN_HIGHLIGHTS);
+#ifdef QUICKSORT_FAST_ANIMATION
+        /* Sample scans. Completed swaps are still shown individually. */
+        if (((j - low) & 3u) == 0u)
+#endif
+            visualize(j, i, high, SCAN_HIGHLIGHTS);
         if (values[j] < pivot) {
             if (i != j) {
 
@@ -603,7 +607,9 @@ static unsigned int partition(
                  * Show impending swap.
                  */
 
+#ifndef QUICKSORT_FAST_ANIMATION
                 visualize(i, j, high, SWAP_HIGHLIGHTS);
+#endif
                 tmp =
                     values[i];
                 values[i] =
@@ -629,7 +635,9 @@ static unsigned int partition(
      */
 
     if (i != high) {
+#ifndef QUICKSORT_FAST_ANIMATION
         visualize(i, high, NO_INDEX, SWAP_HIGHLIGHTS);
+#endif
         tmp =
             values[i];
         values[i] =
