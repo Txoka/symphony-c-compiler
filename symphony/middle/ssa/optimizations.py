@@ -130,6 +130,9 @@ OPTIMIZATIONS = {
     # Share a spill slot among compatible values in a copy-related group.
     "spill_slot_coalescing": True,
 
+    # Reuse free argument registers for leaf values clear of lowering scratch.
+    "leaf_argument_register_reuse": True,
+
     # Rotate eligible loop backedges after register allocation.
     "loop_backedge_layout": True,
 
