@@ -425,12 +425,24 @@ static void draw_column(
         } while (top < group_limit);
     }
 #endif
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+    /* The main loop leaves at most three rows. Write the tail without a loop. */
+    if (end - top >= 2u * ROW_BYTES) {
+        *(unsigned int *)top = color;
+        top += ROW_BYTES;
+        *(unsigned int *)top = color;
+        top += ROW_BYTES;
+    }
+    if (top != end)
+        *(unsigned int *)top = color;
+#else
     if (top != end) {
         do {
             *(unsigned int *)top = color;
             top += ROW_BYTES;
         } while (top != end);
     }
+#endif
 }
 
 #undef STORE_FOUR_ROWS
