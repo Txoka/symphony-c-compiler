@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from .compiler import compile_sources
 from .targets.symphony import Target
-from .targets.symphony.config import ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
+from .targets.symphony.config import DEFAULT_ASM_DATA_BITS, ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
 from .middle.model import CompileError
 from .emulator import Machine, native_available, native_run, signed
 
@@ -34,6 +34,10 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     p.add_argument(
         "-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
         help="define a preprocessor macro",
+    )
+    p.add_argument(
+        "--asm-data-bits", type=number, default=DEFAULT_ASM_DATA_BITS,
+        help="maximum width of packed assembly data directives in bits (default: 1024)",
     )
     p.add_argument("--pic", action="store_true")
     p.add_argument(
@@ -94,6 +98,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             bss_mode=args.bss,
             isa=args.target,
             lowering=args.lowering,
+            asm_data_bits=args.asm_data_bits,
             memory_safety="partial" if args.memory_safety == "partial" else args.memory_safety != "off",
         )
         target.validate()

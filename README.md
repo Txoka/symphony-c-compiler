@@ -57,7 +57,9 @@ and the dedicated `halt` instruction (opcode `0x08`). The compiler's
 addresses and report an error if a conditional branch destination exceeds
 `0xffff`. Unconditional jumps and calls can use a register on all targets.
 
-Assembly defaults to `a.asm` and assumes zeroed RAM for BSS. Immediate jump
+Assembly defaults to `a.asm` and assumes zeroed RAM for BSS. Static data is
+packed into directives up to 1024 bits wide. Use `--asm-data-bits` to set
+another positive multiple of 8. Immediate jump
 targets use labels. Labels that fit a single immediate field are resolved by
 the assembler or linker and do not change the instruction encoding. An address
 that exceeds 16 bits can require a multi-instruction sequence.

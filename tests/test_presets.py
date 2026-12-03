@@ -245,7 +245,7 @@ class TargetTests(unittest.TestCase):
                 self.assertRegex(output, r"(?m)^    j(?:e|ne) [A-Za-z_]\w*$")
                 self.assertIn("// BSS [", output)
                 self.assertIn("// .text\n// .globl _start\n_start:", output)
-                self.assertRegex(output, r"(?m)^    U8 0x[0-9a-f]{2}$")
+                self.assertRegex(output, r"(?m)^    U64 0x[0-9a-f]{16}$")
                 self.assertNotRegex(output, r"(?m)^\s*\.(?:text|globl|byte)\b")
                 flags = ["-mdynphony"] if isa == "dynphony" else []
                 subprocess.run([sys.executable, str(TOOLS / "symphony_as.py"), *flags,

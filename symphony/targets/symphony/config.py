@@ -12,6 +12,7 @@ ISA_ALIASES = {
     for suffix in ("", "-ext")
 }
 LOWERINGS = ("asm", "bin")
+DEFAULT_ASM_DATA_BITS = 1024
 MEMORY_SAFETY_MODES = ("off", "partial", "full", "on")
 
 
@@ -25,6 +26,7 @@ class Target:
     isa: str = "symphony"
     lowering: str = "bin"
     memory_safety: bool | Literal["partial"] = False
+    asm_data_bits: int = DEFAULT_ASM_DATA_BITS
 
     def __post_init__(self):
         object.__setattr__(self, "isa", ISA_ALIASES.get(self.isa, self.isa))
@@ -45,6 +47,8 @@ class Target:
         return self.memory_safety is True
 
     def validate(self):
+        if self.asm_data_bits < 8 or self.asm_data_bits % 8:
+            raise CompileError("--asm-data-bits must be a positive multiple of 8")
         if self.memory_safety is not False and not self.checks_heap_growth:
             raise CompileError("invalid memory safety mode")
         if self.isa not in ISAS:

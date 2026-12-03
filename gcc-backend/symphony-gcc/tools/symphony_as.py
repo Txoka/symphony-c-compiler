@@ -226,7 +226,7 @@ class Assembler:
                     self.labels[name] = (self.cur_section, offsets[self.cur_section])
                 parsed_lines.append(("label", name))
                 continue
-            if line.startswith(".") or line.split(None, 1)[0] == "U8":
+            if line.startswith(".") or re.match(r"^U[0-9]+(?:\s|$)", line):
                 self._handle_directive(line, offsets, parsed_lines)
                 continue
             # instruction
@@ -317,8 +317,14 @@ class Assembler:
             offsets[self.cur_section] += len(data)
             return
 
-        if name == "U8":
-            data = bytes([int(rest, 0)])
+        if name.startswith("U") and name[1:].isdigit():
+            bits = int(name[1:])
+            if bits < 8 or bits % 8:
+                raise ValueError(f"{name}: width must be a positive multiple of 8")
+            value = int(rest, 0)
+            if value < 0 or value.bit_length() > bits:
+                raise ValueError(f"value does not fit {name}")
+            data = value.to_bytes(bits // 8, "big")
             parsed_lines.append(("data", self.cur_section, data))
             offsets[self.cur_section] += len(data)
             return

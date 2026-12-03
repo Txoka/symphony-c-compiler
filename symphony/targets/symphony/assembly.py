@@ -56,6 +56,7 @@ def render_assembly(image, text_size, control_targets, link_targets):
 
     # Keep bytes in the same section so their existing alignment and offsets
     # survive reassembly. BSS addresses are fixed and occupy no image bytes.
+    max_bytes = target.asm_data_bits // 8
     cursor = text_size
     image_size = len(image.binary)
     if cursor < image_size:
@@ -63,7 +64,9 @@ def render_assembly(image, text_size, control_targets, link_targets):
     for offset in sorted(set(labels) | {image_size}):
         if not text_size <= offset <= image_size:
             continue
-        lines.extend(f"    U8 {byte:#04x}" for byte in image.binary[cursor:offset])
+        for start in range(cursor, offset, max_bytes):
+            chunk = image.binary[start:min(start + max_bytes, offset)]
+            lines.append(f"    U{len(chunk) * 8} 0x{chunk.hex()}")
         cursor = offset
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
     if "@bss.start" in image.symbols:
