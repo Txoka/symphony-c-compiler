@@ -169,6 +169,9 @@ OPTIMIZATIONS = {
     # Use allocated registers for comparisons whose Boolean result is consumed.
     "allocated_comparison_operands": True,
 
+    # Materialize a nonzero test using integer ALU operations instead of branches.
+    "branchless_nonzero_materialization": True,
+
     # Combine a rematerialized frame address with its constant field offset.
     "folded_frame_addresses": True,
 

@@ -1570,10 +1570,19 @@ class Backend:
                             self.get(right, 2)
                         else:
                             rhs = immediate
-                    self.comparison(
-                        i.extra, i.type.signed, lhs, rhs,
-                        immediate=immediate is not None, result=result_register,
-                    )
+                    if (
+                        enabled("branchless_nonzero_materialization")
+                        and i.extra == "!=" and immediate == 0 and lhs != result_register
+                    ):
+                        # Either x or -x has its high bit set for every nonzero x.
+                        a.emit(isa.alu("sub", result_register, 0, lhs))
+                        a.emit(isa.alu("or", result_register, result_register, lhs))
+                        a.emit(isa.alu("lsr", result_register, result_register, 31, True))
+                    else:
+                        self.comparison(
+                            i.extra, i.type.signed, lhs, rhs,
+                            immediate=immediate is not None, result=result_register,
+                        )
                 elif i.extra in ("*", "/", "%"):
                     self.get(left, 1)
                     self.get(right, 2)
