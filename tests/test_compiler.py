@@ -1687,6 +1687,41 @@ class EncodingTests(unittest.TestCase):
         self.assertLess(execute(pointer_limited)[2], execute(indexed)[2])
         self.assertLessEqual(len(pointer_limited.image.binary), len(indexed.image.binary))
 
+    def test_branchless_nonzero_checks_all_bits(self):
+        source = """
+            int main(void) {
+                unsigned value = input();
+                output(value != 0u);
+                return value;
+            }
+        """
+        for value in (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+            with self.subTest(value=value):
+                with patch.dict(OPTIMIZATIONS, branchless_nonzero_materialization=False):
+                    baseline, _ = run(source, value, inputs=(value,))
+                optimized, machine = run(source, value, inputs=(value,))
+                self.assertEqual(machine.outputs, [int(value != 0)])
+                self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
+
+    def test_unsigned_stride_loop_rotation_preserves_empty_and_nonempty_loops(self):
+        source = """
+            unsigned data[64];
+            int main(void) {
+                unsigned n = input() & 63u;
+                for (unsigned i = 0; i < n; ++i)
+                    data[i] = input();
+                return data[input() & 63u];
+            }
+        """
+        for inputs, expected in (((0, 0), 0), ((1, 91, 0), 91), ((4, 17, 91, 6, 8, 1), 91)):
+            with self.subTest(inputs=inputs):
+                with patch.dict(OPTIMIZATIONS, unsigned_stride_loop_rotation=False):
+                    baseline, before = run(source, expected, inputs=inputs)
+                optimized, after = run(source, expected, inputs=inputs)
+                self.assertLessEqual(len(optimized.image.binary), len(baseline.image.binary))
+                if inputs[0] == 4:
+                    self.assertLess(after.steps, before.steps)
+
     def test_shift_countdown_rotation_preserves_zero_trip(self):
         path = ROOT / "examples" / "common_subexpression.c"
         source = path.read_text()
