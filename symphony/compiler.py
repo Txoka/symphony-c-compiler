@@ -374,11 +374,14 @@ class Compiler:
                     verify(function)
         if optimization_enabled("private_aggregate_field_folding"):
             for function in ir.functions:
-                if fold_private_aggregate_fields(function):
+                across_edges = optimization_enabled("private_aggregate_cfg_folding")
+                while fold_private_aggregate_fields(function, across_edges=across_edges):
                     sparse_conditional_constant_propagation(function)
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
+                    if not across_edges:
+                        break
         remove_unreachable_symbols(ir)
 
         candidate = deepcopy(ir)

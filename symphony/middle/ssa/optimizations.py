@@ -99,6 +99,9 @@ OPTIMIZATIONS = {
     # Propagate bytes in small, nonescaping aggregate locals after inlining.
     "private_aggregate_field_folding": True,
 
+    # Merge known private-object bytes across CFG edges and revisit folded fields.
+    "private_aggregate_cfg_folding": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,

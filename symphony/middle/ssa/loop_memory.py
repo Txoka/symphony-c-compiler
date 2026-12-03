@@ -251,7 +251,7 @@ def promote_single_store_locals(function):
     return bool(edits)
 
 
-def fold_private_aggregate_fields(function):
+def fold_private_aggregate_fields(function, *, across_edges=False):
     """Propagate known bytes of small, nonescaping aggregate locals."""
     sizes = {
         symbol.key: symbol.type.size for symbol in function.locals
@@ -310,8 +310,24 @@ def fold_private_aggregate_fields(function):
 
     changed = False
     read = set()
-    for block in function.blocks:
+    outgoing = {}
+    if across_edges:
+        cfg = build_cfg(function)
+        order = build_dominator_tree(cfg).order
+        visited = set(order)
+        blocks = [cfg.by_label[label] for label in order]
+        blocks.extend(block for block in function.blocks if block.label not in visited)
+    else:
+        blocks = function.blocks
+    for block in blocks:
         known = {}
+        if across_edges and block.predecessors and all(p in outgoing for p in block.predecessors):
+            first, *others = (outgoing[p] for p in block.predecessors)
+            for symbol, data in first.items():
+                known[symbol] = {
+                    byte: value for byte, value in data.items()
+                    if all(state.get(symbol, {}).get(byte) == value for state in others)
+                }
         for index, item in enumerate(block.instructions):
             if item.op not in ("load", "store", "zero") or item.args[0] not in addresses:
                 continue
@@ -338,6 +354,8 @@ def fold_private_aggregate_fields(function):
                 changed = True
             else:
                 read.add(symbol)
+        if across_edges:
+            outgoing[block.label] = known
 
     removable = sizes.keys() - unsafe - read
     if removable:
