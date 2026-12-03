@@ -430,6 +430,31 @@ class Backend:
             self.a.emit(isa.cheap_constant(r, offset))
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
 
+    def folded_frame_address(self, operator, left, right, destination):
+        """Emit a frame address plus a constant with one immediate operation."""
+        if operator not in ("+", "-"):
+            return False
+        definition = self.rematerialized.get(left)
+        if operator == "+" and (definition is None or definition.op != "local_addr"):
+            left, right = right, left
+            definition = self.rematerialized.get(left)
+        constant = self.rematerialized.get(right)
+        if definition is None or definition.op != "local_addr" or constant is None or constant.op != "const":
+            return False
+        adjustment = constant.extra if operator == "+" else -constant.extra
+        displacement = adjustment - self.locals[definition.extra]
+        base = ABI.frame_pointer
+        if self.sp_frame is not None:
+            base = isa.Register.SP
+            displacement += self.sp_frame
+        if abs(displacement) > 0xFFFF:
+            return False
+        self.a.emit(isa.alu(
+            "add" if displacement >= 0 else "sub", destination, base,
+            abs(displacement), True,
+        ))
+        return True
+
     def emit_value_constant(self, register, value):
         code = isa.cheap_constant(register, value)
         if (
@@ -1383,6 +1408,11 @@ class Backend:
                     ))
             elif op == "binary":
                 left, right = i.args
+                if enabled("folded_frame_addresses"):
+                    destination = self.register_values.get(i.dst, 1)
+                    if self.folded_frame_address(i.extra, left, right, destination):
+                        self.put(i.dst, destination)
+                        continue
                 if i.extra == "+" and not self.target.pic and enabled("symbolic_add_immediates"):
                     # An indexed address can add its base without a separate
                     # materialization when the final symbol fits in U16.

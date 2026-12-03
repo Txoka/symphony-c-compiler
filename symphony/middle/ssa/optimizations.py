@@ -133,6 +133,9 @@ OPTIMIZATIONS = {
     # Reuse the producer for a reload directly following a spill.
     "adjacent_spill_forwarding": True,
 
+    # Combine a rematerialized frame address with its constant field offset.
+    "folded_frame_addresses": True,
+
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 
