@@ -39,7 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
-from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions
+from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
 from .middle.ssa.algebra import fold_signed_load_bias, simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
@@ -416,6 +416,12 @@ class Compiler:
         if optimization_enabled("affine_address_base_sharing"):
             for function in ir.functions:
                 if share_affine_address_bases(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("scale_bounded_inductions"):
+            for function in ir.functions:
+                while scale_bounded_inductions(function):
                     propagate_global_copies(function)
                     remove_dead_values(function)
                     verify(function)

@@ -775,3 +775,108 @@ def convert_descending_index_loops(function):
             address.extra = None
         return True
     return False
+
+
+def scale_bounded_inductions(function):
+    """Use a scaled loop index directly when all data uses need that scale."""
+    cfg = build_cfg(function)
+    tree = build_dominator_tree(cfg)
+    definitions, uses = {}, {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst] = item
+            operands = (v for _, v in item.extra) if item.op == "phi" else item.args
+            for value in operands:
+                uses.setdefault(value, []).append(item)
+
+    def const(value):
+        item = definitions.get(value)
+        return item.extra if item is not None and item.op == "const" else None
+
+    for loop in find_natural_loops(tree):
+        header = cfg.by_label[loop.header]
+        test = header.terminator()
+        entries = [p for p in header.predecessors if p not in loop.blocks]
+        if (
+            len(entries) != 1 or test is None or test.op != "cbranch_if"
+            or test.extra[0] not in (">", ">=") or test.type.size != 4
+            or not test.type.integer or test.type.signed
+            or cfg.label_blocks.get(test.extra[1], test.extra[1]) in loop.blocks
+        ):
+            continue
+        index, bound = test.args
+        phi = definitions.get(index)
+        limit = const(bound)
+        if (
+            limit is None or limit < 0 or phi is None or phi.op != "phi"
+            or not any(item is phi for item in header.instructions)
+            or phi.type != test.type
+        ):
+            continue
+        entry = entries[0]
+        incoming = dict(phi.extra)
+        initial = const(incoming.get(entry))
+        updates = [definitions.get(incoming.get(latch)) for latch, _ in sorted(loop.back_edges)]
+        if initial is None or initial < 0 or not updates:
+            continue
+        steps = [
+            const(item.args[1])
+            if item is not None and item.op == "binary" and item.extra == "+"
+            and item.args[0] == index and uses.get(item.dst) == [phi]
+            else None
+            for item in updates
+        ]
+        if any(step is None or step <= 0 for step in steps):
+            continue
+
+        shifted = []
+        valid = True
+        for consumer in uses.get(index, ()):
+            if consumer is test or any(consumer is update for update in updates):
+                continue
+            value = index
+            sites = (consumer,)
+            if consumer.op == "cast" and consumer.type.integer and consumer.type.size == 4:
+                value = consumer.dst
+                sites = uses.get(value, ())
+            for item in sites:
+                if (
+                    item.op != "binary" or item.extra != "<<" or item.type.size != 4
+                    or item.args[0] != value or const(item.args[1]) is None
+                ):
+                    valid = False
+                    break
+                shifted.append(item)
+        if not valid or len(shifted) < 2:
+            continue
+        shifts = {const(item.args[1]) for item in shifted}
+        if len(shifts) != 1:
+            continue
+        shift = shifts.pop()
+        # The exit comparison must have the same ordering before and after
+        # scaling. Include the last update, which may overshoot the bound.
+        ceiling = max(initial, limit + max(steps) - (test.extra[0] == ">="))
+        if not 1 <= shift < 32 or ceiling << shift > 0xffffffff:
+            continue
+
+        scaled = {}
+        setup = []
+        for number in (initial, limit, *steps):
+            if number in scaled:
+                continue
+            scaled[number] = function.values
+            function.values += 1
+            setup.append(Instruction("const", scaled[number], (), phi.type, number << shift))
+        _insert_before_terminator(cfg.by_label[entry], setup)
+        phi.extra = tuple((label, scaled[initial] if label == entry else value)
+                          for label, value in phi.extra)
+        test.args = index, scaled[limit]
+        for update, step in zip(updates, steps):
+            update.args = index, scaled[step]
+        for item in shifted:
+            item.op = "copy"
+            item.args = (index,)
+            item.extra = None
+        return True
+    return False

@@ -67,6 +67,9 @@ OPTIMIZATIONS = {
     # Reuse equivalent addresses and scaled indices within a block.
     "affine_address_value_numbering": True,
 
+    # Carry the scaled form of bounded integer inductions used in addresses.
+    "scale_bounded_inductions": True,
+
     # Derive nearby scaled addresses from an already computed base cursor.
     "affine_address_base_sharing": True,
 

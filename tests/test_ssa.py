@@ -43,6 +43,7 @@ from symphony.middle.ssa import (
     lower_self_tail_calls_to_loops,
     pair_unsigned_divmod,
 )
+from symphony.middle.ssa.induction import scale_bounded_inductions
 from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.middle.ssa.destruct import _sequentialize
 from symphony.middle.ssa.allocate import (
@@ -580,6 +581,33 @@ class OptimizationTests(unittest.TestCase):
                          ["label", "store", "cbranch_if", "return"])
         self.assertEqual(optimized[2].extra, ("!=", "body"))
         self.assertEqual(function.instructions, original)
+
+    def test_scaled_induction_preserves_unsigned_exit_order(self):
+        for limit, transforms in ((10, True), (0x80000000, False)):
+            with self.subTest(limit=limit):
+                function = FunctionIR("scale", [], [], [
+                    BasicBlock("entry", [
+                        Instruction("const", 0, (), UINT, 0),
+                        Instruction("const", 1, (), UINT, limit),
+                        Instruction("const", 2, (), UINT, 1),
+                        Instruction("jump", extra="head"),
+                    ]),
+                    BasicBlock("head", [
+                        Instruction("phi", 3, (), UINT, (("entry", 0), ("body", 6))),
+                        Instruction("cbranch_if", args=(3, 1), type=UINT, extra=(">=", "exit")),
+                    ]),
+                    BasicBlock("body", [
+                        Instruction("binary", 4, (3, 2), UINT, "<<"),
+                        Instruction("binary", 5, (3, 2), UINT, "<<"),
+                        Instruction("binary", 6, (3, 2), UINT, "+"),
+                        Instruction("jump", extra="head"),
+                    ]),
+                    BasicBlock("exit", [Instruction("return")]),
+                ], 7)
+                self.assertEqual(scale_bounded_inductions(function), transforms)
+                verify(function)
+                body = function.blocks[2]
+                self.assertEqual(body.instructions[0].op, "copy" if transforms else "binary")
 
     def test_allocator_marks_call_crossing_values_and_interference(self):
         function = FunctionIR("alloc", [], [], [BasicBlock("entry", [
