@@ -280,6 +280,12 @@ static void shuffle_values(void)
 /* Rendering                                                                 */
 /* ========================================================================= */
 
+/* These render paths have been measured on the fixed 16 and 32 examples. */
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && (SCREEN_SETTING == 16u || \
+    (SCREEN_SETTING == 32u && !defined(QUICKSORT_FAST_ANIMATION)))
+#define QUICKSORT_COMPACT_RENDERING
+#endif
+
 #if ANTIALIAS_TOP
 /* Fractions are in quarters. Masks keep the packed RGB lanes independent. */
 static unsigned int quarter_color(unsigned int color, unsigned int quarters)
@@ -426,7 +432,7 @@ static void draw_column(
         } while (top < group_limit);
     }
 #endif
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+#ifdef QUICKSORT_COMPACT_RENDERING
     /* The main loop leaves at most three rows. Write the tail without a loop. */
     if (end - top >= 2u * ROW_BYTES) {
         *(unsigned int *)top = color;
@@ -460,7 +466,7 @@ static void draw_all(unsigned int buffer)
 
 static unsigned int base_color(unsigned int index)
 {
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u && COLOR_NORMAL == 0xFFFFFFFFu
+#if defined(QUICKSORT_COMPACT_RENDERING) && COLOR_NORMAL == 0xFFFFFFFFu
     return ~finalized_color[index];
 #else
     return finalized_color[index] ^ COLOR_NORMAL;
@@ -502,7 +508,7 @@ static unsigned int back_buffer;
  * time it was displayed.
  */
 
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+#ifdef QUICKSORT_COMPACT_RENDERING
 /* A terminator lets the restore loop carry just a cursor across draws. */
 #define HIGHLIGHT_END (NO_INDEX + 1u)
 static unsigned int previous_highlight[2][4];
@@ -559,7 +565,7 @@ static void visualize(
     enum HighlightStyle style
 )
 {
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+#ifdef QUICKSORT_COMPACT_RENDERING
     const unsigned int *colors = highlight_colors[style];
 #endif
     unsigned int buffer = back_buffer;
@@ -582,7 +588,7 @@ static void visualize(
 #endif
 
     /* Swapped columns already receive their new bars through the highlights. */
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+#ifdef QUICKSORT_COMPACT_RENDERING
     for (;;) {
         unsigned int index = *previous;
         if (index == HIGHLIGHT_END)
@@ -901,7 +907,7 @@ int main(void)
      * Neither buffer initially contains highlights.
      */
 
-#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+#ifdef QUICKSORT_COMPACT_RENDERING
     previous_highlight[0][3] = previous_highlight[1][3] = HIGHLIGHT_END;
 #endif
     previous_highlight[0][0] =
