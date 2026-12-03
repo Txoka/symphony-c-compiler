@@ -93,6 +93,9 @@ OPTIMIZATIONS = {
     # Reuse a load proven available on every incoming edge.
     "cross_block_load_forwarding": True,
 
+    # Promote nonescaping scalar slots initialized once after calls are inlined.
+    "post_inline_private_slot_promotion": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,

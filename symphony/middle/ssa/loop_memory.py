@@ -197,6 +197,60 @@ def forward_available_loads(function):
     return changed
 
 
+def promote_single_store_locals(function):
+    """Replace a private scalar slot initialized by one dominating store."""
+    cfg = build_cfg(function)
+    dominators = build_dominator_tree(cfg)
+    local_types = {
+        symbol.key: symbol.type for symbol in function.locals
+        if symbol.type.kind in ("int", "bool", "pointer")
+        and "volatile" not in symbol.type.qualifiers
+    }
+    addresses, uses, definitions = {}, {}, {}
+    for block in cfg.blocks:
+        for index, item in enumerate(block.instructions):
+            if item.dst is not None:
+                definitions[item.dst] = item
+            if item.op == "local_addr" and item.extra in local_types:
+                addresses.setdefault(item.extra, []).append(item.dst)
+            operands = (
+                ((None, value) for _, value in item.extra) if item.op == "phi"
+                else enumerate(item.args)
+            )
+            for position, value in operands:
+                uses.setdefault(value, []).append((block.label, index, item, position))
+
+    edits = {}
+    for symbol, values in addresses.items():
+        accesses = [use for value in values for use in uses.get(value, ())]
+        if any(position != 0 or item.op not in ("store", "load")
+               or item.type != local_types[symbol] or block not in dominators.idom
+               for block, _, item, position in accesses):
+            continue
+        stores = [(block, index, item) for block, index, item, _ in accesses if item.op == "store"]
+        if len(stores) != 1:
+            continue
+        store_block, store_index, store = stores[0]
+        source = store.args[1]
+        if definitions.get(source) is None or definitions[source].type != store.type:
+            continue
+        loads = [(block, index, item) for block, index, item, _ in accesses if item.op == "load"]
+        if not all(dominators.dominates(store_block, block) and
+                   (block != store_block or index > store_index)
+                   for block, index, _ in loads):
+            continue
+        edits[id(store)] = None
+        for _, _, item in loads:
+            edits[id(item)] = Instruction("copy", item.dst, (source,), item.type)
+    if edits:
+        for block in cfg.blocks:
+            block.instructions = [
+                replacement for item in block.instructions
+                if (replacement := edits.get(id(item), item)) is not None
+            ]
+    return bool(edits)
+
+
 __all__ = [
     "eliminate_redundant_loop_memory",
     "eliminate_redundant_straight_line_memory",
