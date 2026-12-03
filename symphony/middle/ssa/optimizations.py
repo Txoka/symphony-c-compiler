@@ -151,11 +151,17 @@ OPTIMIZATIONS = {
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
+    # Load wide constants from a literal pool when an absolute load reaches them.
+    "wide_constant_pool": True,
+
     # Set up outgoing register arguments as parallel moves where possible.
     "parallel_call_arguments": True,
 
     # Use a single U16 immediate for a fixed symbolic address where it fits.
     "symbolic_address_relaxation": True,
+
+    # Fold fixed symbol addresses into indexed-address additions.
+    "symbolic_add_immediates": True,
 
     # Load a fixed U16 return address directly into the link register.
     "fixed_return_addresses": True,

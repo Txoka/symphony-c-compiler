@@ -24,6 +24,8 @@ class Fixup:
     addend: int = 0
     width: int = 0
     scratch: int = 0
+    source: int = 0
+    literal: int = 0
 
 
 class Assembler:
@@ -86,6 +88,25 @@ class Assembler:
         self.emit(isa.constant(register, 0))
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
+
+    def load_constant(self, register, value, label):
+        placeholder = isa.constant(register, value)
+        self.fixups.append(Fixup(
+            len(self.code), "constant_load", label, register, len(placeholder), literal=value,
+        ))
+        self.emit(placeholder)
+
+    def add_symbol(self, destination, source, label, scratch):
+        """Add a fixed symbol address using a U16 operand when it fits."""
+        assert not self.target.pic
+        placeholder = self._padded(
+            isa.constant(scratch, 0) + isa.alu("add", destination, source, scratch)
+        )
+        self.fixups.append(Fixup(
+            len(self.code), "add_symbol", label, destination, len(placeholder),
+            scratch=scratch, source=source,
+        ))
+        self.emit_data(placeholder)
 
     def load_symbol(self, width, register, label):
         """Load a fixed-address object with a relaxable absolute operand."""
@@ -193,6 +214,8 @@ class Assembler:
         load_address = 0 if self.target.pic else self.target.load_address
         short_sizes = {
             "address": 4,
+            "add_symbol": 4,
+            "constant_load": 4,
             "load": 4,
             "store": 4,
             "branch": 4,
@@ -292,6 +315,19 @@ class Assembler:
                     isa.mov(fixup.register, target, True) if immediate
                     else isa.constant(fixup.register, target)
                 )
+            elif fixup.kind == "constant_load":
+                encoded = (
+                    isa.load(4, fixup.register, target, immediate=True)
+                    if immediate else isa.constant(fixup.register, fixup.literal)
+                )
+            elif fixup.kind == "add_symbol":
+                if immediate:
+                    encoded = isa.alu("add", fixup.register, fixup.source, target, True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(fixup.scratch, target)
+                        + isa.alu("add", fixup.register, fixup.source, fixup.scratch)
+                    )
             elif fixup.kind == "load":
                 register = fixup.register
                 if immediate:

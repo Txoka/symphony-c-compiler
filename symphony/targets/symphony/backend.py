@@ -31,6 +31,7 @@ class Backend:
         self.frames = {}
         self.private_id = 0
         self.needs_stack_overflow = False
+        self.constant_pool = {}
         self.heap_end_symbol = next(
             (g.symbol.key for g in module.globals if g.symbol.name == "__dyn_heap_end"),
             None,
@@ -427,6 +428,19 @@ class Backend:
             self.a.emit(isa.cheap_constant(r, offset))
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
 
+    def emit_value_constant(self, register, value):
+        code = isa.cheap_constant(register, value)
+        if (
+            len(code) == 12 and not self.target.pic
+            and self.target.load_address <= 0xFFFF
+            and enabled("wide_constant_pool")
+        ):
+            value &= 0xFFFFFFFF
+            label = self.constant_pool.setdefault(value, f"@constant.{value:08x}")
+            self.a.load_constant(register, value, label)
+        else:
+            self.a.emit(code)
+
     def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
@@ -436,7 +450,7 @@ class Backend:
         definition = self.rematerialized.get(v)
         if definition:
             if definition.op == "const":
-                self.a.emit(isa.cheap_constant(r, definition.extra))
+                self.emit_value_constant(r, definition.extra)
             elif definition.op == "global_addr":
                 self.a.address(r, definition.extra)
             elif definition.op == "local_addr":
@@ -1166,7 +1180,7 @@ class Backend:
                 if i.dst in self.rematerialized:
                     continue
                 result_register = self.register_values.get(i.dst, 1)
-                a.emit(isa.cheap_constant(result_register, i.extra))
+                self.emit_value_constant(result_register, i.extra)
             elif op == "global_addr":
                 if i.dst in self.rematerialized:
                     continue
@@ -1267,6 +1281,22 @@ class Backend:
                     ))
             elif op == "binary":
                 left, right = i.args
+                if i.extra == "+" and not self.target.pic and enabled("symbolic_add_immediates"):
+                    # An indexed address can add its base without a separate
+                    # materialization when the final symbol fits in U16.
+                    for address, offset in ((right, left), (left, right)):
+                        definition = self.rematerialized.get(address)
+                        if definition is not None and definition.op == "global_addr":
+                            destination = self.register_values.get(i.dst, 1)
+                            source = self.operand_register(offset, 1)
+                            scratch = 2 if source == 1 else 1
+                            a.add_symbol(destination, source, definition.extra, scratch)
+                            self.put(i.dst, destination)
+                            break
+                    else:
+                        definition = None
+                    if definition is not None:
+                        continue
                 immediate = None
                 if i.extra not in ("*", "/", "%"):
                     definition = self.rematerialized.get(right)
@@ -1479,6 +1509,11 @@ class Backend:
                 end = align_up(end, g.symbol.type.align)
                 labels[g.symbol.key] = end
                 end += len(g.data)
+            for label in self.constant_pool.values():
+                address = align_up(end, 4)
+                labels[label] = address
+                if self.target.load_address + address <= 0xFFFF:
+                    end = address + 4
             if bss:
                 end = align_up(end, max(4, bss_alignment))
                 labels["@bss.start"] = end
@@ -1500,6 +1535,13 @@ class Backend:
         for g in data:
             a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
             a.emit_data(g.data)
+        for value, label in self.constant_pool.items():
+            address = a.labels[label]
+            if self.target.load_address + address > 0xFFFF:
+                del a.labels[label]
+                continue
+            a.emit_data(bytes(address - len(a.code)))
+            a.emit_data(value.to_bytes(4, "big"))
         for g in self.module.globals:
             for offset, symbol, addend in g.relocations:
                 if symbol not in a.labels:
