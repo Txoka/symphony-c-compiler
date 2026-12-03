@@ -297,6 +297,9 @@ OPTIMIZATIONS = {
     # this guard, not inlining.
     "loop_pressure_aware_inlining": False,
 
+    # Account for loop bodies that will be inlined through a straight-line helper.
+    "transitive_loop_pressure_aware_inlining": True,
+
     # Numeric slider: maximum combined caller-live-at-call and callee peak-live
     # values accepted by loop_pressure_aware_inlining. Must be positive.
     "inlining_register_budget": 7,

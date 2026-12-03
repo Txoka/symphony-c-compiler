@@ -93,6 +93,25 @@ def _select_candidates(module):
                 ):
                     incoming_edges[instruction.extra] += 1
     observable = _observable_addresses(module)
+    inlineable_children = {
+        name: calls[0][0].name for name, calls in sites.items()
+        if len(calls) == 1 and incoming_edges[name] == 1 and name not in observable
+    }
+    loop_pressures = {}
+    functions = {function.name: function for function in module.functions}
+
+    def nested_loop_pressure(name):
+        if name not in loop_pressures:
+            function = functions[name]
+            if find_natural_loops(build_dominator_tree(build_cfg(function))):
+                loop_pressures[name] = peak_live_values(function)
+            else:
+                loop_pressures[name] = 0
+                loop_pressures[name] = max((
+                    nested_loop_pressure(child) for child in edges[name]
+                    if inlineable_children.get(child) == name and not _reaches(edges, child, name)
+                ), default=0)
+        return loop_pressures[name]
     candidates = {}
     for function in module.functions:
         call_list = sites[function.name]
@@ -128,13 +147,13 @@ def _select_candidates(module):
                 for block in function.blocks
                 for instruction in block.instructions
             )
-            and not _loop_pressure_risk(caller, call_block, function)
+            and not _loop_pressure_risk(caller, call_block, function, nested_loop_pressure)
         ):
             candidates[function.name] = function
     return candidates
 
 
-def _loop_pressure_risk(caller, call_block, callee):
+def _loop_pressure_risk(caller, call_block, callee, nested_loop_pressure):
     """Keep a loop helper out of an already-live caller loop.
 
     The allocator has only seven volatile registers.  Cloning an inner loop
@@ -142,10 +161,15 @@ def _loop_pressure_risk(caller, call_block, callee):
     than the call it removes.  This is deliberately conservative until the
     allocator exposes a numeric pressure estimate.
     """
-    if not enabled("loop_pressure_aware_inlining"):
+    if enabled("loop_pressure_aware_inlining") and find_natural_loops(
+        build_dominator_tree(build_cfg(callee))
+    ):
+        pressure = peak_live_values(callee)
+    elif enabled("transitive_loop_pressure_aware_inlining") and len(callee.blocks) == 1:
+        pressure = nested_loop_pressure(callee.name)
+    else:
         return False
-    callee_loops = find_natural_loops(build_dominator_tree(build_cfg(callee)))
-    if not callee_loops:
+    if not pressure:
         return False
     caller_loops = find_natural_loops(build_dominator_tree(build_cfg(caller)))
     if not any(call_block in loop.blocks for loop in caller_loops):
@@ -158,7 +182,7 @@ def _loop_pressure_risk(caller, call_block, callee):
     )
     caller_live = live_values_before(caller, call_block, call)
     return (
-        len(caller_live) + peak_live_values(callee)
+        len(caller_live) + pressure
         > enabled("inlining_register_budget")
     )
 
