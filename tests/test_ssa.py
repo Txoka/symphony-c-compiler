@@ -12,7 +12,7 @@ from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
-from symphony.middle.model import CHAR, INT, UINT, pointer
+from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
     LoopTransformationCost,
     exact_trip_count,
@@ -629,6 +629,31 @@ class OptimizationTests(unittest.TestCase):
         graph, _ = interference_graph(function)
         self.assertIn(1, graph[0])
         self.assertNotIn({0, 1}, copy_coalescing_groups(function, range(3), graph))
+
+    def test_allocator_only_coalesces_integer_casts_with_proven_representation(self):
+        u8 = Type(size=1, signed=False)
+        i16 = Type(size=2, signed=True)
+        u16 = Type(size=2, signed=False)
+        for source, dest, op, coalesces in (
+            (u16, INT, "load", True),
+            (i16, UINT, "load", True),
+            (u8, i16, "load", True),
+            (i16, u16, "load", False),
+            (u16, i16, "load", False),
+            (UINT, u16, "load", False),
+            (u16, INT, "param", False),
+            (UINT, INT, "param", True),
+        ):
+            with self.subTest(source=source, dest=dest, op=op):
+                args = (2,) if op == "load" else ()
+                function = FunctionIR("integer_cast", [], [], [BasicBlock("entry", [
+                    Instruction(op, 0, args, source),
+                    Instruction("cast", 1, (0,), dest),
+                    Instruction("return", args=(1,), type=dest),
+                ])], 3)
+                graph, _ = interference_graph(function)
+                groups = copy_coalescing_groups(function, (0, 1), graph)
+                self.assertEqual({0, 1} in groups, coalesces)
 
     def test_allocator_does_not_coalesce_distinct_pinned_homes(self):
         function = FunctionIR("pins", [], [], [BasicBlock("entry", [

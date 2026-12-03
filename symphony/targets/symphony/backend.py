@@ -8,7 +8,7 @@ from .strict import decode_text
 from .layout import backedge_layout
 from .config import Image, Target
 from ...middle.model import CompileError, align_up
-from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
+from ...middle.ssa.allocate import copy_coalescing_groups, integer_register_casts, interference_graph
 from ...middle.ssa.optimizations import enabled
 
 
@@ -221,6 +221,7 @@ class Backend:
 
         a = self.a
         instructions = f.instructions
+        register_casts = integer_register_casts(instructions)
         remaining_uses = {}
         definitions = {}
         for instruction in instructions:
@@ -382,7 +383,7 @@ class Backend:
                 source = operands[0][1]
                 if target != source:
                     a.emit(isa.mov(target, source))
-                if op == "cast":
+                if op == "cast" and (instruction.dst, instruction.args[0]) not in register_casts:
                     self.normalize(target, instruction.type)
             elif op == "unary":
                 source = operands[0][1]
@@ -1042,6 +1043,7 @@ class Backend:
             backedge_layout(f, self.register_values)
             if enabled("loop_backedge_layout") else f.instructions
         )
+        register_casts = integer_register_casts(f.instructions)
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
             instruction.op in ("return", "tailcall", "direct_tailcall")
@@ -1199,16 +1201,17 @@ class Backend:
                 self.emit_zero_bss()
                 continue
             elif op in ("cast", "copy"):
+                preserves_bits = (i.dst, i.args[0]) in register_casts
                 slot = self.temp_offsets.get(i.dst)
                 if (
                     slot is not None and slot == self.temp_offsets.get(i.args[0])
-                    and (op == "copy" or i.type.size == 4)
+                    and (op == "copy" or i.type.size == 4 or preserves_bits)
                 ):
                     # Only bit-preserving casts can join a copy web.
                     continue
                 result_register = self.register_values.get(i.dst, 1)
                 self.get(i.args[0], result_register)
-                if op == "cast":
+                if op == "cast" and not preserves_bits:
                     self.normalize(result_register, i.type)
             elif op == "load":
                 result_register = self.register_values.get(i.dst, 1)

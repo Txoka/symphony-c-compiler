@@ -124,6 +124,9 @@ OPTIMIZATIONS = {
     # Coalesce pointer/integer casts that preserve every bit of a word.
     "word_address_cast_coalescing": True,
 
+    # Coalesce integer casts proven to preserve the full register representation.
+    "representation_preserving_integer_casts": True,
+
     # Share a spill slot among compatible values in a copy-related group.
     "spill_slot_coalescing": True,
 
