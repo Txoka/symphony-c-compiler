@@ -654,7 +654,7 @@ def merge_equal_inductions(function):
 
 
 def convert_descending_index_loops(function):
-    """Replace a bounded decrement-to-zero index with one address cursor."""
+    """Replace a bounded decrement-to-zero index with affine address cursors."""
     cfg = build_cfg(function)
     tree = build_dominator_tree(cfg)
     definitions = {}
@@ -709,9 +709,8 @@ def convert_descending_index_loops(function):
         ):
             continue
 
-        addresses = []
+        addresses = {}
         scales = set()
-        bases = set()
         valid = True
         for consumer in uses.get(update.dst, ()):
             if consumer is phi:
@@ -747,32 +746,50 @@ def convert_descending_index_loops(function):
                     ):
                         valid = False
                         break
-                    bases.add(base)
-                    addresses.append(address)
-        if not valid or not addresses or len(scales) != 1 or len(bases) != 1:
+                    addresses.setdefault(base, []).append(address)
+        if not valid or len(scales) != 1 or sum(map(len, addresses.values())) < 2:
             continue
 
         stride = 1 << scales.pop()
-        base = bases.pop()
-        # Two distinct uses offset the preheader setup and give the cursor
-        # a chance to replace, rather than compete with, the original index.
-        if len(addresses) < 2:
-            continue
-        offset, initial, step = range(function.values, function.values + 3)
-        function.values += 3
-        _insert_before_terminator(cfg.by_label[entry], [
+        offset, step = range(function.values, function.values + 2)
+        function.values += 2
+        setup = [
             Instruction("const", offset, (), phi.type, count * stride),
-            Instruction("binary", initial, (base, offset), phi.type, "+"),
             Instruction("const", step, (), phi.type, stride),
-        ])
-        phi.extra = tuple((label, initial if label == entry else value)
-                          for label, value in phi.extra)
-        update.args = index, step
-        test.args = index, base
-        for address in addresses:
-            address.op = "copy"
-            address.args = (update.dst,)
-            address.extra = None
+        ]
+        other_phis = []
+        other_updates = []
+        for position, (base, consumers) in enumerate(addresses.items()):
+            initial = function.values
+            function.values += 1
+            setup.append(Instruction("binary", initial, (base, offset), phi.type, "+"))
+            if position == 0:
+                phi.extra = tuple((label, initial if label == entry else value)
+                                  for label, value in phi.extra)
+                update.args = index, step
+                test.args = index, base
+                next_cursor = update.dst
+            else:
+                cursor, next_cursor = range(function.values, function.values + 2)
+                function.values += 2
+                other_phis.append(Instruction(
+                    "phi", cursor, (), phi.type,
+                    tuple((label, initial if label == entry else next_cursor)
+                          for label, _ in phi.extra),
+                ))
+                other_updates.append(Instruction(
+                    "binary", next_cursor, (cursor, step), phi.type, "-",
+                ))
+            for address in consumers:
+                address.op = "copy"
+                address.args = (next_cursor,)
+                address.extra = None
+
+        _insert_before_terminator(cfg.by_label[entry], setup)
+        header.instructions[header.instructions.index(phi):header.instructions.index(phi)] = other_phis
+        update_block = cfg.by_label[definitions[update.dst][0]]
+        update_position = update_block.instructions.index(update)
+        update_block.instructions[update_position:update_position] = other_updates
         return True
     return False
 

@@ -306,7 +306,7 @@ def _rotate_shift_countdown(function):
 
 
 def _rotate_unsigned_stride_loop(function):
-    """Share the entry and backedge test of a straight-line memory loop."""
+    """Share an unsigned stride loop’s entry and backedge test."""
     cfg = build_cfg(function)
     definitions = {}
     for block in cfg.blocks:
@@ -314,6 +314,7 @@ def _rotate_unsigned_stride_loop(function):
             if item.dst is not None:
                 definitions.setdefault(item.dst, []).append(item)
 
+    loops = {loop.header: loop for loop in find_natural_loops(build_dominator_tree(cfg))}
     for index, header in enumerate(cfg.blocks[:-2]):
         branch = header.terminator()
         if (
@@ -329,9 +330,11 @@ def _rotate_unsigned_stride_loop(function):
         body = cfg.blocks[index + 1:exit_index]
         latch = body[-1]
         jump = latch.terminator()
+        loop = loops.get(header.label)
         if (
             jump is None or jump.op != "jump" or latch.successors != [header.label]
-            or any(block.successors != [following.label] for block, following in zip(body, body[1:]))
+            or loop is None or loop.back_edges != {(latch.label, header.label)}
+            or loop.blocks != {header.label, *(block.label for block in body)}
             or not any(item.op == "store" for block in body for item in block.instructions)
         ):
             continue
