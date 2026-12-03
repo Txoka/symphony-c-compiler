@@ -90,7 +90,7 @@ def run(
         raise AssertionError(
             f"expected {expected&0xffffffff:#x}, got {actual:#x}: {source}"
         )
-    expected_sp = ram & 0xFFFFFFFF if memory_safety else 0
+    expected_sp = ram & 0xFFFFFFFF if target.checks_fixed_stack_growth else 0
     if machine.regs[14] != expected_sp:
         raise AssertionError("stack pointer was not restored")
     return result, machine
@@ -450,15 +450,17 @@ class ExecutionTests(unittest.TestCase):
             42,
             ram=1 << 14,
         )
-        run(
-            "int main(void){return malloc(input()) == 0;}",
-            1,
-            ram=1 << 13,
-            # Larger than the entire usable heap regardless of code-size and
-            # frame-size improvements made by the optimizer.
-            inputs=(8000,),
-            memory_safety=True,
-        )
+        for mode in ("dynamic", True):
+            with self.subTest(memory_safety=mode):
+                run(
+                    "int main(void){return malloc(input()) == 0;}",
+                    1,
+                    ram=1 << 13,
+                    # Larger than the entire usable heap regardless of code-size and
+                    # frame-size improvements made by the optimizer.
+                    inputs=(8000,),
+                    memory_safety=mode,
+                )
         run(
             "int main(void){return calloc(0xffffffffu, 2) == 0;}",
             1,
@@ -973,10 +975,12 @@ class ExecutionTests(unittest.TestCase):
                   "int values[n][n]; return values[0][0];}")
         unchecked = compile_source(source).image
         self.assertNotIn("_stack_overflow", unchecked.symbols)
-        checked = compile_source(source, target=Target(memory_safety=True)).image
-        machine = Machine(checked.binary, inputs=(65536,))
-        machine.run(checked.symbols["_halt"], max_steps=20000)
-        self.assertEqual(machine.pc, checked.symbols["_stack_overflow"])
+        for mode in ("dynamic", True):
+            with self.subTest(memory_safety=mode):
+                checked = compile_source(source, target=Target(memory_safety=mode)).image
+                machine = Machine(checked.binary, inputs=(65536,))
+                machine.run(checked.symbols["_halt"], max_steps=20000)
+                self.assertEqual(machine.pc, checked.symbols["_stack_overflow"])
 
     def test_memory_safety_guards_fixed_frames_after_heap_growth(self):
         source = """
@@ -994,6 +998,11 @@ class ExecutionTests(unittest.TestCase):
                 return recurse(input()) + p[0];
             }
         """
+        dynamic = compile_source(
+            source, target=Target(memory_safety="dynamic", ram_size=8192),
+        ).image
+        self.assertNotIn("_stack_overflow", dynamic.symbols)
+
         for pic in (False, True):
             with self.subTest(pic=pic):
                 target = Target(isa=TEST_ISA + ("-ext" if pic else ""),

@@ -1,6 +1,7 @@
 """Symphony-family target options and generated image metadata."""
 
 from dataclasses import asdict, dataclass
+from typing import Literal
 
 from ...middle.model import CompileError
 
@@ -11,6 +12,7 @@ ISA_ALIASES = {
     for suffix in ("", "-ext")
 }
 LOWERINGS = ("asm", "bin")
+MEMORY_SAFETY_MODES = ("off", "dynamic", "full", "on")
 
 
 @dataclass(frozen=True)
@@ -22,7 +24,7 @@ class Target:
     bss_mode: str | None = None
     isa: str = "symphony"
     lowering: str = "bin"
-    memory_safety: bool = False
+    memory_safety: bool | Literal["dynamic"] = False
 
     def __post_init__(self):
         object.__setattr__(self, "isa", ISA_ALIASES.get(self.isa, self.isa))
@@ -34,7 +36,17 @@ class Target:
     def strict_isa(self):
         return not self.isa.endswith("-ext")
 
+    @property
+    def checks_heap_growth(self):
+        return self.memory_safety is True or self.memory_safety == "dynamic"
+
+    @property
+    def checks_fixed_stack_growth(self):
+        return self.memory_safety is True
+
     def validate(self):
+        if self.memory_safety is not False and not self.checks_heap_growth:
+            raise CompileError("invalid memory safety mode")
         if self.isa not in ISAS:
             raise CompileError(f"unknown target: {self.isa}")
         if self.lowering not in LOWERINGS:

@@ -75,14 +75,19 @@ address, use the same `--load-address` for the compiler and linker. To get
 the same bytes directly from the compiler, use `-l bin --bss=assume-zeroed`
 with the same target and load address.
 
-Pass `--memory-safety on` to check stack and heap growth at runtime. The
-default, `off`, omits those runtime collision checks. With checks on,
-`malloc` returns `NULL` if extending the heap would hit the stack. Stack
-overflow stops execution using `halt` on extended targets and a self-jump on
-base targets. With `--run`, the CLI reports a stack overflow as an error.
-These checks cover stack growth and heap extension, while ordinary memory
-accesses remain unchecked. Image layout and allocation-size overflow checks
-apply in both modes.
+Use `--memory-safety` to choose which stack and heap collision checks run.
+
+| Mode | Runtime collision checks |
+|---|---|
+| `off` (default) | None |
+| `dynamic` | Heap growth and variable-length stack allocations |
+| `full` (alias `on`) | Dynamic checks plus fixed frames, register saves, and outgoing stack arguments |
+
+With checks enabled, `malloc` returns `NULL` if extending the heap would hit
+the stack. A stack overflow stops execution with `halt` on extended targets
+or a self-jump on base targets. With `--run`, the CLI reports a stack
+overflow as an error. Ordinary memory accesses remain unchecked. Image
+layout and allocation-size overflow checks apply in every mode.
 
 For long emulator runs, display live host-side instruction throughput and raise
 the safety limit as needed:

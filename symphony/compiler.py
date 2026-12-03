@@ -199,7 +199,7 @@ class Compiler:
         for function in ir.functions:
             # Required legalization, not optimization: these intrinsics have
             # no C body, only a target-instruction lowering.
-            lower_intrinsics(function, memory_safety=self.target.memory_safety)
+            lower_intrinsics(function, memory_safety=self.target.checks_heap_growth)
             construct(function)
             verify(function)
             sparse_conditional_constant_propagation(function)

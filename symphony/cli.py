@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from .compiler import compile_sources
 from .targets.symphony import Target
-from .targets.symphony.config import ISAS, ISA_ALIASES, LOWERINGS
+from .targets.symphony.config import ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
 from .middle.model import CompileError
 from .emulator import Machine, native_available, native_run, signed
 
@@ -37,8 +37,8 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     )
     p.add_argument("--pic", action="store_true")
     p.add_argument(
-        "--memory-safety", choices=("on", "off"), default="off",
-        help="check for stack and heap collisions (default: off)",
+        "--memory-safety", choices=MEMORY_SAFETY_MODES, default="off",
+        help="collision checks: off (default), dynamic, or full (alias: on)",
     )
     p.add_argument(
         "--bss",
@@ -94,7 +94,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             bss_mode=args.bss,
             isa=args.target,
             lowering=args.lowering,
-            memory_safety=args.memory_safety == "on",
+            memory_safety="dynamic" if args.memory_safety == "dynamic" else args.memory_safety != "off",
         )
         target.validate()
         sources = [(str(path), path.read_text()) for path in args.source]
