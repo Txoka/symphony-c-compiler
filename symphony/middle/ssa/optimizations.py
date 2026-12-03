@@ -247,6 +247,9 @@ OPTIMIZATIONS = {
     # Use the zero extension already provided by unsigned narrow loads.
     "unsigned_load_zero_extension": True,
 
+    # Fold biased signed-byte and signed-halfword loads to an XOR.
+    "signed_load_bias_folding": True,
+
     # Materialize Boolean results using single-instruction constants.
     "compact_boolean_materialization": True,
 

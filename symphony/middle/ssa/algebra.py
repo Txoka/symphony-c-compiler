@@ -1,6 +1,7 @@
 """Side-effect-free algebraic simplification over persistent SSA."""
 
 from ..ir import BasicBlock, Instruction
+from ..model import Type
 
 
 def simplify_algebra(function):
@@ -93,4 +94,45 @@ def simplify_narrow_store_operands(function):
                     "store", None, (address, source), item.type,
                 )
                 changed = True
+    return changed
+
+
+
+def fold_signed_load_bias(function):
+    """Fold sign extension plus the sign-bit bias into a raw-bit XOR."""
+    definitions = {}
+    uses = {}
+    for block in function.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst] = item
+            operands = (value for _, value in item.extra) if item.op == "phi" else item.args
+            for value in operands:
+                uses.setdefault(value, []).append(item)
+
+    changed = False
+    for block in function.blocks:
+        for add in block.instructions:
+            if add.op != "binary" or add.extra != "+" or not add.type.integer or add.type.size != 4:
+                continue
+            cast, bias = (definitions.get(arg) for arg in add.args)
+            if cast is not None and cast.op == "const":
+                cast, bias = bias, cast
+            if (
+                cast is None or cast.op != "cast" or not cast.type.integer
+                or cast.type.size != 4 or bias is None or bias.op != "const"
+                or uses.get(cast.dst) != [add]
+            ):
+                continue
+            load = definitions.get(cast.args[0])
+            if (
+                load is None or load.op != "load" or load.type.kind != "int"
+                or not load.type.signed or load.type.size not in (1, 2)
+                or bias.extra != 1 << (8 * load.type.size - 1)
+                or uses.get(load.dst) != [cast]
+            ):
+                continue
+            load.type = Type(size=load.type.size, signed=False, qualifiers=load.type.qualifiers)
+            add.extra = "^"
+            changed = True
     return changed
