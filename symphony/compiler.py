@@ -39,7 +39,9 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.algebra import simplify_narrow_store_operands
-from .middle.ssa.loop_memory import forward_available_loads, promote_single_store_locals
+from .middle.ssa.loop_memory import (
+    fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
+)
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
@@ -369,6 +371,13 @@ class Compiler:
                 if promote_single_store_locals(function):
                     propagate_global_copies(function)
                     remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("private_aggregate_field_folding"):
+            for function in ir.functions:
+                if fold_private_aggregate_fields(function):
+                    sparse_conditional_constant_propagation(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
                     verify(function)
         remove_unreachable_symbols(ir)
 

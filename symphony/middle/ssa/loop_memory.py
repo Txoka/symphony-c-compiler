@@ -251,6 +251,109 @@ def promote_single_store_locals(function):
     return bool(edits)
 
 
+def fold_private_aggregate_fields(function):
+    """Propagate known bytes of small, nonescaping aggregate locals."""
+    sizes = {
+        symbol.key: symbol.type.size for symbol in function.locals
+        if symbol.type.kind in ("array", "struct", "union")
+        and 0 < symbol.type.size <= 64 and "volatile" not in symbol.type.qualifiers
+    }
+    if not sizes:
+        return False
+    definitions = {
+        item.dst: item for block in function.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    constants = {value: item.extra for value, item in definitions.items() if item.op == "const"}
+    addresses = {}
+    derived = {}
+    while True:
+        before = len(addresses)
+        for value, item in definitions.items():
+            if value in addresses:
+                continue
+            if item.op == "local_addr" and item.extra in sizes:
+                addresses[value] = item.extra, 0
+            elif item.op == "copy" and item.args[0] in addresses:
+                addresses[value] = addresses[item.args[0]]
+                derived[value] = item.args[0]
+            elif item.op == "binary" and item.extra in ("+", "-") and item.type.size == 4:
+                left, right = item.args
+                if item.extra == "+" and right in addresses:
+                    left, right = right, left
+                if left in addresses and right in constants:
+                    symbol, offset = addresses[left]
+                    delta = constants[right]
+                    addresses[value] = symbol, offset + (delta if item.extra == "+" else -delta)
+                    derived[value] = left
+        if len(addresses) == before:
+            break
+
+    unsafe = set()
+    for block in function.blocks:
+        for item in block.instructions:
+            operands = (
+                ((None, value) for _, value in item.extra) if item.op == "phi"
+                else enumerate(item.args)
+            )
+            for position, value in operands:
+                if value not in addresses or derived.get(item.dst) == value:
+                    continue
+                symbol, offset = addresses[value]
+                if position == 0 and item.op in ("load", "store", "zero"):
+                    width = item.extra if item.op == "zero" else item.type.size
+                    if 0 <= offset <= sizes[symbol] - width and (
+                        item.op == "zero" or "volatile" not in item.type.qualifiers
+                    ):
+                        continue
+                unsafe.add(symbol)
+
+    changed = False
+    read = set()
+    for block in function.blocks:
+        known = {}
+        for index, item in enumerate(block.instructions):
+            if item.op not in ("load", "store", "zero") or item.args[0] not in addresses:
+                continue
+            symbol, offset = addresses[item.args[0]]
+            if symbol in unsafe:
+                continue
+            width = item.extra if item.op == "zero" else item.type.size
+            data = known.setdefault(symbol, {})
+            span = range(offset, offset + width)
+            if item.op == "zero":
+                data.update(dict.fromkeys(span, 0))
+            elif item.op == "store":
+                value = constants.get(item.args[1])
+                if value is None or item.type.kind != "int":
+                    for byte in span:
+                        data.pop(byte, None)
+                else:
+                    value &= (1 << (width * 8)) - 1
+                    data.update(zip(span, value.to_bytes(width, "big")))
+            elif item.type.kind == "int" and all(byte in data for byte in span):
+                value = int.from_bytes(bytes(data[byte] for byte in span), "big", signed=item.type.signed)
+                block.instructions[index] = Instruction("const", item.dst, (), item.type, value)
+                constants[item.dst] = value
+                changed = True
+            else:
+                read.add(symbol)
+
+    removable = sizes.keys() - unsafe - read
+    if removable:
+        for block in function.blocks:
+            remaining = [
+                item for item in block.instructions
+                if not (
+                    item.op in ("store", "zero") and item.args[0] in addresses
+                    and addresses[item.args[0]][0] in removable
+                )
+            ]
+            changed |= len(remaining) != len(block.instructions)
+            block.instructions = remaining
+    return changed
+
+
 __all__ = [
     "eliminate_redundant_loop_memory",
     "eliminate_redundant_straight_line_memory",
