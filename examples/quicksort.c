@@ -715,8 +715,5 @@ int main(void)
      * Transition the completed array to green.
      */
     completion_green();
-    while (1) {
-    }
-
     return 0;
 }

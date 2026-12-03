@@ -675,8 +675,5 @@ int main(void)
 
     completion_yellow();
     completion_green();
-    while (1) {
-    }
-
     return 0;
 }
