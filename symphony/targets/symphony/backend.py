@@ -2,7 +2,7 @@
 
 from . import isa
 from .abi import ABI
-from .assembler import Assembler
+from .assembler import Assembler, BranchScratchConflict
 from .assembly import render_assembly
 from .strict import decode_text
 from .layout import backedge_layout
@@ -24,10 +24,11 @@ class Backend:
     slots. Calls place their continuation in r13; PIC startup owns r12.
     """
 
-    def __init__(self, module, target):
+    def __init__(self, module, target, *, allow_scratch_reuse=True):
         self.module = module
         self.target = target
         self.a = Assembler(target)
+        self.allow_scratch_reuse = allow_scratch_reuse
         self.frames = {}
         self.private_id = 0
         self.needs_stack_overflow = False
@@ -494,9 +495,9 @@ class Backend:
             left_home = self.direct_operand_home(left)
             right_home = self.direct_operand_home(right)
             if left_home is not None:
-                return left_home, self.operand_register(right, ABI.scratch_register)
+                return left_home, self.operand_register(right, self.leaf_scratch)
             if right_home is not None:
-                return self.operand_register(left, ABI.scratch_register), right_home
+                return self.operand_register(left, self.leaf_scratch), right_home
         left_scratch = 2 if self.register_values.get(right) == 1 else 1
         left_register = self.operand_register(left, left_scratch)
         right_register = self.operand_register(right, 1 if left_register == 2 else 2)
@@ -845,6 +846,7 @@ class Backend:
     def reuse_leaf_argument_registers(self, instructions, ordered_groups, graph, live_through):
         """Try to eliminate a callee-save register from a leaf's allocation."""
         blocked = set()
+        scratch_blocked = set()
         registers = self.register_values
         for item in instructions:
             op = item.op
@@ -862,25 +864,38 @@ class Backend:
                 )
                 if has_home and direct_result and not forced_scratch:
                     continue
-            blocked.update(live_through[id(item)])
-            blocked.update(item.args)
-            blocked.add(item.dst)
+            affected = live_through[id(item)] | set(item.args) | {item.dst}
+            blocked.update(affected)
+            if op not in ("store", "cbranch_if") and not (
+                op == "binary" and not forced_scratch
+            ):
+                scratch_blocked.update(affected)
 
-        # Move all webs of one register together so an accepted change saves
-        # a push and a pop, even when several disjoint webs shared that home.
+        # With every SSA value in a register or rematerializable, the
+        # body can use flags for materialization and long branches. This
+        # leaves r7 available after incoming arguments have been placed.
+        candidates_registers = [1, 2]
+        if (
+            self.allow_scratch_reuse and enabled("leaf_scratch_register_reuse")
+            and all(group <= registers.keys() for group in ordered_groups)
+        ):
+            candidates_registers.append(ABI.scratch_register)
+        # Evacuate whole saved registers, including disjoint webs.
         for saved in sorted({reg for reg in registers.values() if reg >= 8}, reverse=True):
             candidates = [
                 group for group in ordered_groups
                 if registers.get(min(group)) == saved
             ]
-            if any(group & blocked for group in candidates):
-                continue
             for group in candidates:
                 unavailable = {
                     registers.get(other) for value in group for other in graph.get(value, ())
                     if other not in group
                 }
-                register = next((reg for reg in (1, 2) if reg not in unavailable), None)
+                register = next((
+                    reg for reg in candidates_registers
+                    if reg not in unavailable
+                    and not group.intersection(scratch_blocked if reg == ABI.scratch_register else blocked)
+                ), None)
                 if register is None:
                     registers.update((value, saved) for group in candidates for value in group)
                     break
@@ -1119,7 +1134,11 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
-        operand_scratch = ABI.scratch_register if self.reuse_leaf_operands else 1
+        self.leaf_scratch = (
+            ABI.status_register if ABI.scratch_register in self.register_values.values()
+            else ABI.scratch_register
+        )
+        operand_scratch = self.leaf_scratch if self.reuse_leaf_operands else 1
         if ABI.frame_pointer in self.register_values.values():
             self.sp_frame = frame
         instructions = (
@@ -1243,7 +1262,7 @@ class Backend:
                 a.label(i.extra)
                 continue
             if op == "jump":
-                a.branch("jmp", i.extra)
+                a.branch("jmp", i.extra, self.leaf_scratch)
                 continue
             if op == "const":
                 if i.dst in self.rematerialized:
@@ -1499,7 +1518,7 @@ class Backend:
                     )
                 )
                 a.branch(
-                    self.condition_jump(operator, i.type.signed), target_label
+                    self.condition_jump(operator, i.type.signed), target_label, self.leaf_scratch
                 )
                 continue
             elif op == "intrinsic":
@@ -1509,13 +1528,13 @@ class Backend:
                 truthy, target_label = i.extra
                 register = self.operand_register(i.args[0], operand_scratch)
                 a.emit(isa.alu("cmp", 15, register, 0))
-                a.branch("jne" if truthy else "je", target_label)
+                a.branch("jne" if truthy else "je", target_label, self.leaf_scratch)
                 continue
             elif op == "return":
                 if i.args:
                     self.get(i.args[0], 1)
                 if instruction_index + 1 != len(instructions):
-                    a.branch("jmp", epilogue)
+                    a.branch("jmp", epilogue, self.leaf_scratch)
                 continue
             elif op == "halt":
                 if i.args:
@@ -1647,4 +1666,10 @@ class Backend:
 
 
 def generate(module, target=None):
-    return Backend(module, target or Target()).build()
+    target = target or Target()
+    try:
+        return Backend(module, target).build()
+    except BranchScratchConflict:
+        # Only the final relaxed layout knows whether a conditional branch
+        # needs to materialize its address while preserving flags.
+        return Backend(module, target, allow_scratch_reuse=False).build()

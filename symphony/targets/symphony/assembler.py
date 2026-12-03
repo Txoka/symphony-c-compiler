@@ -13,6 +13,10 @@ class ConditionalBranchRangeError(CompileError):
     """A strict conditional branch cannot reach its absolute target."""
 
 
+class BranchScratchConflict(CompileError):
+    """A long conditional branch needs a destination separate from flags."""
+
+
 @dataclass(frozen=True)
 class Fixup:
     offset: int
@@ -370,6 +374,8 @@ class Assembler:
                 raise ConditionalBranchRangeError(
                     f"{fixup.op} target {fixup.label} at {target:#x} exceeds the strict U16 range"
                 )
+            if not immediate and fixup.op != "jmp" and fixup.register == ABI.status_register:
+                raise BranchScratchConflict(f"long conditional branch to {fixup.label} would clobber flags")
             encoded = isa.jump(fixup.op, operand, immediate)
         elif resume is not None:
             encoded = isa.mov(ABI.link_register, resume, True) + isa.jump("jmp", operand, immediate)

@@ -133,6 +133,9 @@ OPTIMIZATIONS = {
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 
+    # Use r7 in spill-free leaves and move their lowering scratch to flags.
+    "leaf_scratch_register_reuse": True,
+
     # Rotate eligible loop backedges after register allocation.
     "loop_backedge_layout": True,
 
