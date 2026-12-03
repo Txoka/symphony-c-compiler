@@ -89,6 +89,18 @@ or a self-jump on base targets. With `--run`, the CLI reports a stack
 overflow as an error. Ordinary memory accesses remain unchecked. Image
 layout and allocation-size overflow checks apply in every mode.
 
+To build the quicksort example with a pre-shuffled array in the binary,
+generate the header for the desired display setting before invoking DCC:
+
+```sh
+mkdir -p build/quicksort
+python tools/generate_quicksort_values.py 64 > build/quicksort/quicksort_values.h
+dcc -I build/quicksort -D QUICKSORT_PRECOMPUTED examples/quicksort.c -o quicksort.bin
+```
+
+The header sets the display setting and initializes the writable array. A
+plain build without `QUICKSORT_PRECOMPUTED` shuffles the array at startup.
+
 For long emulator runs, display live host-side instruction throughput and raise
 the safety limit as needed:
 
