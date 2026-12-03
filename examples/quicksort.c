@@ -289,12 +289,13 @@ static unsigned int quarter_color(unsigned int color, unsigned int quarters)
     if (quarters == 1u)
         return quarter;
 
-    half = (color >> 1) & 0x7F7F7F00u;
+    unsigned int shifted = color >> 1;
+    half = shifted & 0x7F7F7F00u;
     if (quarters == 2u)
         return half;
 
     /* floor(3*c/4) is floor(c/2) + floor(c/4) plus one for c mod 4 == 3. */
-    return half + quarter + (color & (color >> 1) & 0x01010100u);
+    return half + quarter + (color & shifted & 0x01010100u);
 }
 #endif
 
