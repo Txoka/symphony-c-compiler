@@ -1389,6 +1389,25 @@ class Backend:
                 continue
             elif op == "zero":
                 self.get(i.args[0], 1)
+                if enabled("small_aligned_zeroing") and i.extra <= 12:
+                    definition = self.rematerialized.get(i.args[0])
+                    alignment = (
+                        min(4, definition.type.base.align)
+                        if definition is not None and definition.op == "local_addr"
+                        else 1
+                    )
+                    widths = []
+                    remaining = i.extra
+                    for width in (4, 2, 1):
+                        if width <= alignment:
+                            count, remaining = divmod(remaining, width)
+                            widths.extend([width] * count)
+                    if len(widths) <= 3:
+                        for index, width in enumerate(widths):
+                            a.emit(isa.store(width, 1, 0))
+                            if index + 1 < len(widths):
+                                a.emit(isa.alu("add", 1, 1, width, True))
+                        continue
                 a.emit(isa.cheap_constant(2, i.extra))
                 loop, end = self.unique(), self.unique()
                 a.label(loop)

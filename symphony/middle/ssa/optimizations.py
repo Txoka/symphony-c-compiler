@@ -148,6 +148,9 @@ OPTIMIZATIONS = {
     # Combine a rematerialized frame address with its constant field offset.
     "folded_frame_addresses": True,
 
+    # Use direct wide stores for small, suitably aligned local zero fills.
+    "small_aligned_zeroing": True,
+
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 
