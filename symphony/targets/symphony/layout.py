@@ -4,6 +4,8 @@ from dataclasses import replace
 
 from ...middle.analysis.cfg import build_cfg
 from ...middle.ir import INVERT_COMPARISON, BasicBlock, Instruction
+from ...middle.ssa.optimizations import enabled
+from ...middle.ssa.sccp import _fold_binary
 
 
 CONDITIONAL = ("branch_if", "cbranch_if")
@@ -23,6 +25,9 @@ def backedge_layout(function, registers):
     ])
     while _place_backedge_test(laid_out, registers):
         pass
+    if enabled("known_entry_loop_rotation"):
+        while _rotate_known_entry_loop(laid_out):
+            pass
     return laid_out.instructions
 
 
@@ -80,5 +85,69 @@ def _place_backedge_test(function, registers):
                 next_index = cfg.index_of(latch.label) + 1
                 if next_index == len(cfg.blocks) or cfg.blocks[next_index].label != exit_label:
                     function.blocks.append(bridge)
+        return True
+    return False
+
+def _rotate_known_entry_loop(function):
+    """Relocate a test to its latch if the preheader proves the entry edge."""
+    cfg = build_cfg(function)
+    # Once SSA is destroyed, only a unique global definition or a definition
+    # in the preheader can establish the incoming value.
+    definitions = {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions.setdefault(item.dst, []).append(item)
+
+    for index in range(1, len(cfg.blocks) - 2):
+        preheader, header, body = cfg.blocks[index - 1:index + 2]
+        branch = header.terminator()
+        if (
+            branch is None or branch.op != "cbranch_if"
+            or any(item.op != "label" for item in header.instructions[:-1])
+            or len(header.predecessors) != 2 or preheader.label not in header.predecessors
+            or preheader.successors != [header.label]
+        ):
+            continue
+        operator, target = branch.extra
+        exit_label = cfg.label_blocks.get(target, target)
+        exit_index = cfg.index_of(exit_label)
+        if exit_index <= index + 2:
+            continue
+        latch = cfg.blocks[exit_index - 1]
+        jump = latch.terminator()
+        if (
+            latch.label not in header.predecessors or jump is None or jump.op != "jump"
+            or latch.successors != [header.label]
+        ):
+            continue
+
+        values = {item.dst: item for item in preheader.instructions if item.dst is not None}
+        operands = []
+        for value in branch.args:
+            seen = set()
+            while value not in seen:
+                seen.add(value)
+                item = values.get(value)
+                if item is None:
+                    candidates = definitions.get(value, ())
+                    item = candidates[0] if len(candidates) == 1 else None
+                if item is None or item.op != "copy":
+                    break
+                value = item.args[0]
+                if len(definitions.get(value, ())) != 1:
+                    item = None
+                    break
+            else:
+                item = None
+            if item is None or item.op != "const":
+                break
+            operands.append(item.extra)
+        if len(operands) != 2 or _fold_binary(operator, *operands, branch.type) != 0:
+            continue
+        header.instructions.pop()
+        latch.instructions[-1] = replace(
+            branch, extra=(INVERT_COMPARISON[operator], body.label),
+        )
         return True
     return False

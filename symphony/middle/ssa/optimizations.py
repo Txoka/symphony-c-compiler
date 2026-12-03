@@ -142,6 +142,9 @@ OPTIMIZATIONS = {
     # Rotate eligible loop backedges after register allocation.
     "loop_backedge_layout": True,
 
+    # Move a loop test to the latch when its initial outcome is known.
+    "known_entry_loop_rotation": True,
+
     # Use SP-relative fixed frames and make the frame-pointer register available.
     "stack_pointer_frames": True,
 
