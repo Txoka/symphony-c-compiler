@@ -1741,6 +1741,17 @@ class Backend:
                         a.emit(isa.alu("sub", result_register, 0, lhs))
                         a.emit(isa.alu("or", result_register, result_register, lhs))
                         a.emit(isa.alu("lsr", result_register, result_register, 31, True))
+                    elif (
+                        enabled("overlap_safe_nonzero")
+                        and enabled("branchless_nonzero_materialization")
+                        and i.extra == "!=" and immediate == 0
+                    ):
+                        # When the input and result share a register, the
+                        # negate-and-OR form would overwrite the input.
+                        flags = ABI.status_register
+                        a.emit(isa.alu("cmp", flags, lhs, 0, True))
+                        a.emit(isa.alu("and", result_register, flags, 1, True))
+                        a.emit(isa.alu("xor", result_register, result_register, 1, True))
                     else:
                         self.comparison(
                             i.extra, i.type.signed, lhs, rhs,
