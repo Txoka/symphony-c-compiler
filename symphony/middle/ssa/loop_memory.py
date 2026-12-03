@@ -158,7 +158,7 @@ def forward_available_loads(function):
                 result = address_key(item.args[0])
             elif item.op == "binary" and item.extra in ("+", "-", "*", "<<"):
                 result = (
-                    item.extra, item.type.size,
+                    item.extra, item.type.kind, item.type.size, item.type.signed,
                     tuple(address_key(arg) for arg in item.args),
                 )
         keys[value] = result

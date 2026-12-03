@@ -28,6 +28,9 @@ def backedge_layout(function, registers):
     if enabled("known_entry_loop_rotation"):
         while _rotate_known_entry_loop(laid_out):
             pass
+    if enabled("shift_countdown_loop_rotation"):
+        while _rotate_shift_countdown(laid_out):
+            pass
     return laid_out.instructions
 
 
@@ -149,5 +152,56 @@ def _rotate_known_entry_loop(function):
         latch.instructions[-1] = replace(
             branch, extra=(INVERT_COMPARISON[operator], body.label),
         )
+        return True
+    return False
+
+def _rotate_shift_countdown(function):
+    """Use one bottom test for a shift-to-zero loop, including zero trips."""
+    cfg = build_cfg(function)
+    definitions = {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions.setdefault(item.dst, []).append(item)
+    for index, header in enumerate(cfg.blocks[:-2]):
+        branch = header.terminator()
+        if (
+            branch is None or branch.op != "branch_if" or branch.extra[0]
+            or any(item.op != "label" for item in header.instructions[:-1])
+        ):
+            continue
+        target = branch.extra[1]
+        exit_index = cfg.index_of(cfg.label_blocks.get(target, target))
+        if exit_index <= index + 2:
+            continue
+        latch = cfg.blocks[exit_index - 1]
+        jump = latch.terminator()
+        if jump is None or jump.op != "jump" or latch.successors != [header.label]:
+            continue
+        value = branch.args[0]
+        update = next((item for item in reversed(latch.instructions) if item.dst == value), None)
+        if update is None:
+            continue
+        if update.op == "copy":
+            sources = definitions.get(update.args[0], ())
+            if len(sources) != 1:
+                continue
+            update = sources[0]
+        if update.op != "binary" or update.extra != ">>" or update.args[0] != value:
+            continue
+        counts = definitions.get(update.args[1], ())
+        if len(counts) != 1 or counts[0].op != "const" or counts[0].extra != 1:
+            continue
+        # The existing guard jumps to the shared test, not into the body.
+        # This leaves its zero-trip behavior intact and avoids duplicating cmp.
+        test_label = header.label + ".bottom_test"
+        while test_label in cfg.by_label or test_label in cfg.label_blocks:
+            test_label += "_"
+        body = cfg.blocks[index + 1]
+        header.instructions[-1] = Instruction("jump", extra=test_label)
+        latch.instructions.pop()
+        function.blocks.insert(exit_index, BasicBlock(
+            test_label, [replace(branch, extra=(True, body.label))],
+        ))
         return True
     return False

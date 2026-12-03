@@ -166,6 +166,9 @@ OPTIMIZATIONS = {
     # Move a loop test to the latch when its initial outcome is known.
     "known_entry_loop_rotation": True,
 
+    # Share a bottom test between entry and backedges for shift-to-zero loops.
+    "shift_countdown_loop_rotation": True,
+
     # Use SP-relative fixed frames and make the frame-pointer register available.
     "stack_pointer_frames": True,
 
