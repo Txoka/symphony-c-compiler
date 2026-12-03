@@ -322,6 +322,36 @@ static unsigned int row_offsets[HEIGHT + 1u];
         (address) += ROW_BYTES; \
     } while (0)
 
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+#define STORE_TWO_ROWS(address, color) \
+    do { \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+    } while (0)
+#define STORE_EIGHT_ROWS(address, color) \
+    do { \
+        STORE_FOUR_ROWS(address, color); \
+        STORE_FOUR_ROWS(address, color); \
+    } while (0)
+#define STORE_SIXTEEN_ROWS(address, color) \
+    do { \
+        STORE_EIGHT_ROWS(address, color); \
+        STORE_EIGHT_ROWS(address, color); \
+    } while (0)
+#define STORE_THIRTY_TWO_ROWS(address, color) \
+    do { \
+        STORE_SIXTEEN_ROWS(address, color); \
+        STORE_SIXTEEN_ROWS(address, color); \
+    } while (0)
+#define STORE_SIXTY_FOUR_ROWS(address, color) \
+    do { \
+        STORE_THIRTY_TWO_ROWS(address, color); \
+        STORE_THIRTY_TWO_ROWS(address, color); \
+    } while (0)
+#endif
+
 static void draw_column(
     unsigned int buffer,
     unsigned int x,
@@ -369,6 +399,22 @@ static void draw_column(
     /* Clear the rows exposed by a shrinking bar. */
     if (old_covered_rows > covered_rows) {
         unsigned int address = end - ROW_OFFSET(old_covered_rows);
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+        /* Write large blocks first, then handle the remainder without a loop. */
+        unsigned int rows = old_covered_rows - covered_rows;
+        while (rows >= 8u) {
+            STORE_EIGHT_ROWS(address, COLOR_BACKGROUND);
+            rows -= 8u;
+        }
+        if (rows & 4u) {
+            STORE_FOUR_ROWS(address, COLOR_BACKGROUND);
+        }
+        if (rows & 2u) {
+            STORE_TWO_ROWS(address, COLOR_BACKGROUND);
+        }
+        if (rows & 1u)
+            *(unsigned int *)address = COLOR_BACKGROUND;
+#else
         unsigned int clear_end = top - ROW_OFFSET((old_covered_rows - covered_rows) & 3u);
         if (address != clear_end) {
             do {
@@ -381,6 +427,7 @@ static void draw_column(
                 address += ROW_BYTES;
             } while (address != top);
         }
+#endif
     }
 
 #if ANTIALIAS_TOP
@@ -391,6 +438,36 @@ static void draw_column(
     }
 #endif
 
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+    /* At setting 32 a bar is at most 99 rows tall. Each block fits once. */
+    unsigned int rows = height_quarters >> 2;
+    if (rows >= 64u) {
+        STORE_SIXTY_FOUR_ROWS(top, color);
+        rows -= 64u;
+    }
+    if (rows >= 32u) {
+        STORE_THIRTY_TWO_ROWS(top, color);
+        rows -= 32u;
+    }
+    if (rows >= 16u) {
+        STORE_SIXTEEN_ROWS(top, color);
+        rows -= 16u;
+    }
+    if (rows >= 8u) {
+        STORE_EIGHT_ROWS(top, color);
+        rows -= 8u;
+    }
+    if (rows >= 4u) {
+        STORE_FOUR_ROWS(top, color);
+        rows -= 4u;
+    }
+    if (rows >= 2u) {
+        STORE_TWO_ROWS(top, color);
+        rows -= 2u;
+    }
+    if (rows != 0u)
+        *(unsigned int *)top = color;
+#else
     /* A group fits when its final row is strictly before end. */
     unsigned int bulk_limit = end - (SOLID_BLOCK_ROWS - 1u) * ROW_BYTES;
     if (top < bulk_limit) {
@@ -422,9 +499,17 @@ static void draw_column(
             top += ROW_BYTES;
         } while (top != end);
     }
+#endif
 }
 
 #undef STORE_FOUR_ROWS
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+#undef STORE_TWO_ROWS
+#undef STORE_EIGHT_ROWS
+#undef STORE_SIXTEEN_ROWS
+#undef STORE_THIRTY_TWO_ROWS
+#undef STORE_SIXTY_FOUR_ROWS
+#endif
 
 static void draw_all(unsigned int buffer)
 {
