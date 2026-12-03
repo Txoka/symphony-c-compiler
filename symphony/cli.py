@@ -37,6 +37,10 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     )
     p.add_argument("--pic", action="store_true")
     p.add_argument(
+        "--memory-safety", choices=("on", "off"), default="off",
+        help="check for stack and heap collisions (default: off)",
+    )
+    p.add_argument(
         "--bss",
         choices=("auto", "never", "assume-zeroed"),
         help="place zero static storage in BSS automatically, never, or assume RAM is zeroed",
@@ -90,6 +94,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             bss_mode=args.bss,
             isa=args.target,
             lowering=args.lowering,
+            memory_safety=args.memory_safety == "on",
         )
         target.validate()
         sources = [(str(path), path.read_text()) for path in args.source]
@@ -215,7 +220,10 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
                     print(flush=True)
                 if args.persistent_save:
                     args.persistent_save.write_bytes(m.persistent)
-            outcome = "main returned" if halt is not None else "execution stopped"
+            stack_trap = result.image.symbols.get("_stack_overflow")
+            if stack_trap is not None and m.pc == stack_trap + (address if args.pic else 0):
+                raise RuntimeError(f"stack overflow at {m.pc:#x}")
+            outcome = "main returned" if m.pc == halt else "execution stopped"
             print(
                 f"{outcome} {signed(value)} (r1=0x{value:08x}); "
                 f"{m.steps} instructions; {engine} engine"
@@ -233,7 +241,7 @@ def scc(argv=None):
 
 
 def dcc(argv=None):
-    return main(argv, default_target="comphony", prog="dcc")
+    return main(argv, default_target="comphony-ext", prog="dcc")
 
 
 if __name__ == "__main__":

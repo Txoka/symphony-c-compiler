@@ -72,6 +72,7 @@ def run(
     address=0,
     ram=1 << 20,
     inputs=(),
+    memory_safety=False,
 ):
     source = source.replace("-2147483648", "(-2147483647-1)")
     target = Target(
@@ -79,6 +80,7 @@ def run(
         ram_size=ram,
         pic=pic,
         load_address=0 if pic else address,
+        memory_safety=memory_safety,
     )
     result = compile_source(source, target=target)
     machine = Machine(result.image.binary, ram, address, inputs=inputs)
@@ -88,7 +90,8 @@ def run(
         raise AssertionError(
             f"expected {expected&0xffffffff:#x}, got {actual:#x}: {source}"
         )
-    if machine.regs[14] != 0:
+    expected_sp = ram & 0xFFFFFFFF if memory_safety else 0
+    if machine.regs[14] != expected_sp:
         raise AssertionError("stack pointer was not restored")
     return result, machine
 
@@ -454,6 +457,7 @@ class ExecutionTests(unittest.TestCase):
             # Larger than the entire usable heap regardless of code-size and
             # frame-size improvements made by the optimizer.
             inputs=(8000,),
+            memory_safety=True,
         )
         run(
             "int main(void){return calloc(0xffffffffu, 2) == 0;}",
@@ -965,15 +969,45 @@ class ExecutionTests(unittest.TestCase):
         )
 
     def test_vla_overflow_enters_stack_overflow_trap(self):
-        result = compile_source(
-            "int main(void){unsigned int n=input(); "
-            "int values[n][n]; return values[0][0];}"
-        )
-        machine = Machine(result.image.binary, inputs=(65536,))
-        with self.assertRaisesRegex(RuntimeError, "execution limit"):
-            machine.run(result.image.symbols["_halt"], max_steps=20000)
-        self.assertNotEqual(machine.pc, result.image.symbols["_halt"])
-        self.assertIn("_stack_overflow", result.image.symbols)
+        source = ("int main(void){unsigned int n=input(); "
+                  "int values[n][n]; return values[0][0];}")
+        unchecked = compile_source(source).image
+        self.assertNotIn("_stack_overflow", unchecked.symbols)
+        checked = compile_source(source, target=Target(memory_safety=True)).image
+        machine = Machine(checked.binary, inputs=(65536,))
+        machine.run(checked.symbols["_halt"], max_steps=20000)
+        self.assertEqual(machine.pc, checked.symbols["_stack_overflow"])
+
+    def test_memory_safety_guards_fixed_frames_after_heap_growth(self):
+        source = """
+            unsigned recurse(unsigned n) {
+                unsigned char buffer[256];
+                buffer[n & 255] = n;
+                if (!n) return 3;
+                unsigned nested = recurse(n - 1);
+                return nested + buffer[input() & 255];
+            }
+            int main(void) {
+                char *p = malloc(input());
+                if (!p) return 99;
+                p[0] = 2;
+                return recurse(input()) + p[0];
+            }
+        """
+        for pic in (False, True):
+            with self.subTest(pic=pic):
+                target = Target(isa=TEST_ISA + ("-ext" if pic else ""),
+                                pic=pic, memory_safety=True, ram_size=8192)
+                image = compile_source(source, target=target).image
+                address = 4 if pic else 0
+                for inputs, expected in (((5000, 1, 1), 6), ((8000, 1), 99), ((5000, 20), None)):
+                    machine = Machine(image.binary, target.ram_size, address, inputs=inputs)
+                    value = machine.run(max_steps=20000)
+                    if expected is None:
+                        self.assertEqual(machine.pc, image.symbols["_stack_overflow"] + address)
+                    else:
+                        self.assertEqual(value, expected)
+                        self.assertEqual(machine.pc, image.symbols["_halt"] + address)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -2248,7 +2282,7 @@ class EncodingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("execution stopped", result.stdout)
 
-            for command, expected in (("scc", "symphony"), ("dcc", "comphony")):
+            for command, expected in (("scc", "symphony"), ("dcc", "comphony-ext")):
                 target_map = path / f"{command}.json"
                 script = (
                     f"from symphony.cli import {command}; "

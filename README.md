@@ -38,7 +38,7 @@ Expected output includes `main returned 146`. Installing the package provides
 two first-class commands:
 
 - `scc` targets Symphony by default.
-- `dcc` targets Dynphony by default.
+- `dcc` targets Comphony Extended by default.
 
 Use `-t` / `--target` to choose an ISA and `-l` / `--lowering` to
 choose `bin` (the default) or `asm`.
@@ -74,6 +74,15 @@ For Comphony, pass `-mdynphony` to the assembler. For a fixed nonzero load
 address, use the same `--load-address` for the compiler and linker. To get
 the same bytes directly from the compiler, use `-l bin --bss=assume-zeroed`
 with the same target and load address.
+
+Pass `--memory-safety on` to check stack and heap growth at runtime. The
+default, `off`, omits those runtime collision checks. With checks on,
+`malloc` returns `NULL` if extending the heap would hit the stack. Stack
+overflow stops execution using `halt` on extended targets and a self-jump on
+base targets. With `--run`, the CLI reports a stack overflow as an error.
+These checks cover stack growth and heap extension, while ordinary memory
+accesses remain unchecked. Image layout and allocation-size overflow checks
+apply in both modes.
 
 For long emulator runs, display live host-side instruction throughput and raise
 the safety limit as needed:

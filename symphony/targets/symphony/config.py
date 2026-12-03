@@ -22,6 +22,7 @@ class Target:
     bss_mode: str | None = None
     isa: str = "symphony"
     lowering: str = "bin"
+    memory_safety: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "isa", ISA_ALIASES.get(self.isa, self.isa))

@@ -77,16 +77,6 @@ class Assembler:
             raise CompileError(f"duplicate backend symbol {name}")
         self.labels[name] = len(self.code)
 
-    def trap(self, name):
-        """Emit a permanent spin using only stock ISA instructions.
-
-        A self-jump signals normal termination to the emulators. The NOP
-        keeps the trap branch at a distinct address after relaxation.
-        """
-        self.label(name)
-        self.emit(b"\x00")
-        self.branch("jmp", name)
-
     def address(self, register, label, addend=0):
         self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
         self.emit(isa.constant(register, 0))

@@ -12,6 +12,9 @@ from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
 from ...middle.ssa.optimizations import enabled
 
 
+STACK_GUARD_SCRATCH = isa.Register.R10
+
+
 class Backend:
     """r1/r2 operands, r7 scratch, r11 frame pointer, r12 PIC base.
 
@@ -28,6 +31,10 @@ class Backend:
         self.frames = {}
         self.private_id = 0
         self.needs_stack_overflow = False
+        self.heap_end_symbol = next(
+            (g.symbol.key for g in module.globals if g.symbol.name == "__dyn_heap_end"),
+            None,
+        )
         self.bss_clear_unroll = None
         self.sp_frame = None
         self.select_bss_sections()
@@ -127,12 +134,8 @@ class Backend:
             global_.section = section
 
     def needs_heap_start(self):
-        return any(
-            instruction.op == "stack_alloc"
-            or (
-                instruction.op == "global_addr"
-                and instruction.extra == "__dyn_heap_start"
-            )
+        return self.needs_stack_overflow or any(
+            instruction.op == "global_addr" and instruction.extra == "__dyn_heap_start"
             for function in self.module.functions
             for instruction in function.instructions
         )
@@ -545,30 +548,103 @@ class Backend:
             a.emit(isa.jump("jmp", 1))
         elif name == "__dyn_heap_remaining":
             self.get(args[0], 1)
-            mask = self.target.ram_size - 1
-            if mask <= 0xFFFF:
-                a.emit(isa.alu("and", 1, 1, mask, True))
-                a.emit(isa.alu("and", 2, 14, mask, True))
-            else:
-                a.emit(isa.cheap_constant(7, mask))
-                a.emit(isa.alu("and", 1, 1, 7))
-                a.emit(isa.alu("and", 2, 14, 7))
-            unavailable = self.unique()
-            done = self.unique()
-            a.emit(isa.alu("cmp", 15, 2, 1))
-            a.branch("jb", unavailable)
-            a.emit(isa.alu("sub", 1, 2, 1))
+            self.mask_ram_address(1)
+            unavailable, done = self.unique(), self.unique()
+            if self.target.ram_size == 2**32:
+                compare = self.unique()
+                a.emit(isa.alu("cmp", 15, 14, 0))
+                a.branch("jne", compare)
+                a.emit(isa.alu("sub", 1, 0, 1))
+                a.branch("jmp", done)
+                a.label(compare)
+            a.emit(isa.alu("cmp", 15, 14, 1))
+            a.branch("jbe", unavailable)
+            a.emit(isa.alu("sub", 1, 14, 1))
             a.branch("jmp", done)
             a.label(unavailable)
             a.emit(isa.mov(1, 0))
             a.label(done)
+            # Leave one byte so the aligned heap frontier cannot wrap at RAM end.
+            a.emit(isa.alu("cmp", 15, 1, 0))
+            empty = self.unique()
+            a.branch("je", empty)
+            a.emit(isa.alu("sub", 1, 1, 1, True))
+            a.label(empty)
         else:
             raise AssertionError(f"unknown intrinsic {name}")
+
+    def mask_ram_address(self, register):
+        shift = 32 - (self.target.ram_size.bit_length() - 1)
+        if shift:
+            self.a.emit(isa.alu("lsl", register, register, shift, True))
+            self.a.emit(isa.alu("lsr", register, register, shift, True))
+
+    def guard_stack_subtraction(self, amount, *, immediate=False):
+        a = self.a
+        self.needs_stack_overflow = True
+        a.emit(isa.alu("cmp", ABI.status_register, 14, amount, immediate))
+        if self.target.ram_size == 2**32:
+            enough = self.unique()
+            a.branch("jae", enough, scratch=STACK_GUARD_SCRATCH)
+            a.emit(isa.alu("cmp", ABI.status_register, 14, 0))
+            a.branch("jne", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+            a.label(enough)
+        else:
+            a.branch("jb", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+
+    def guard_stack_floor(self, proposed):
+        a = self.a
+        scratch = ABI.status_register
+        if self.heap_end_symbol is not None:
+            present = self.unique()
+            a.address(scratch, self.heap_end_symbol)
+            a.emit(isa.load(4, scratch, scratch))
+            a.emit(isa.alu("cmp", scratch, scratch, 0))
+            # Comparing overwrites flags, so reload the heap end on this path.
+            missing = self.unique()
+            a.branch("je", missing, scratch=STACK_GUARD_SCRATCH)
+            a.address(scratch, self.heap_end_symbol)
+            a.emit(isa.load(4, scratch, scratch))
+            a.branch("jmp", present, scratch=STACK_GUARD_SCRATCH)
+            a.label(missing)
+        a.address(scratch, "__dyn_heap_start", 3)
+        a.emit(isa.alu("lsr", scratch, scratch, 2, True))
+        a.emit(isa.alu("lsl", scratch, scratch, 2, True))
+        if self.heap_end_symbol is not None:
+            a.label(present)
+        self.mask_ram_address(scratch)
+        a.emit(isa.alu("cmp", scratch, proposed, scratch))
+        a.branch("jb", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+
+    def guard_fixed_stack_growth(self, amount):
+        if not self.target.memory_safety or amount == 0:
+            return
+        a = self.a
+        scratch = ABI.status_register
+        immediate = amount <= 0xFFFF
+        operand = amount if immediate else scratch
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        self.guard_stack_subtraction(operand, immediate=immediate)
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        a.emit(isa.alu("sub", 14, 14, operand, immediate))
+        self.guard_stack_floor(14)
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        a.emit(isa.alu("add", 14, 14, operand, immediate))
 
     def place_call_arguments(self, arguments, indirect_target=None):
         """Set up outgoing arguments and the indirect target as parallel moves."""
         register_count = len(ABI.argument_registers)
         stack_arguments = arguments[register_count:]
+        if self.target.memory_safety:
+            if enabled("parallel_call_arguments"):
+                # Indirect call argument cycles can need one temporary word.
+                staging = int(indirect_target is not None and bool(arguments))
+            else:
+                staging = min(register_count, len(arguments))
+            self.guard_fixed_stack_growth(4 * (len(stack_arguments) + staging))
         for value in reversed(stack_arguments):
             source = self.register_values.get(value)
             if source is None:
@@ -817,7 +893,10 @@ class Backend:
             ),
         )
         self.register_values = dict(pinned)
-        callee_registers = [8, 9, 10]
+        callee_registers = [8, 9]
+        # Guard branches may need scratch before any registers can be saved.
+        if not self.target.memory_safety:
+            callee_registers.append(STACK_GUARD_SCRATCH)
         if not self.target.pic:
             callee_registers.append(12)
         # A fixed frame can use sp throughout the function when every call
@@ -890,7 +969,7 @@ class Backend:
                 if self.target.pic:
                     a.emit(isa.counter(ABI.pic_base_register))
             elif instruction.op == "init_stack":
-                if self.target.pic:
+                if self.target.pic and not self.target.memory_safety:
                     a.emit(isa.mov(14, 0))
             elif instruction.op == "zero_bss":
                 self.emit_zero_bss()
@@ -898,6 +977,8 @@ class Backend:
                 self.emit_relocations()
             else:
                 break
+        if f.name == "_start" and self.target.memory_safety:
+            a.emit(isa.cheap_constant(14, self.target.ram_size))
         if f.name == "_start" and self.needs_text_screen():
             self.emit_text_screen_setup()
         leaf_start = len(a.code)
@@ -937,6 +1018,7 @@ class Backend:
         )
         if self.frames[f.name] >= self.target.ram_size:
             raise CompileError(f"{f.name}: stack frame exceeds RAM")
+        self.guard_fixed_stack_growth(self.frames[f.name])
         if staged_seventh:
             # Frame setup uses r7 for stack addresses. Keep its incoming value
             # in caller-clobbered flags until those addresses are established.
@@ -1050,39 +1132,15 @@ class Backend:
                 a.emit(isa.mov(1, 14))
             elif op == "stack_alloc":
                 self.get(i.args[0], 1)
-                self.needs_stack_overflow = True
-                a.emit(isa.alu("cmp", 15, 1, 0))
-                a.branch("je", "_stack_overflow")
-                if self.target.ram_size < 2**32:
-                    a.emit(isa.cheap_constant(7, self.target.ram_size))
-                    a.emit(isa.alu("cmp", 15, 1, 7))
-                    a.branch("jae", "_stack_overflow")
-                a.emit(isa.alu("sub", 2, 14, 1))
-                mask = self.target.ram_size - 1
-                if mask <= 0xFFFF:
-                    a.emit(isa.alu("and", 2, 2, mask, True))
-                else:
-                    a.emit(isa.cheap_constant(7, mask))
-                    a.emit(isa.alu("and", 2, 2, 7))
-                heap = next(
-                    (g.symbol.key for g in self.module.globals
-                     if g.symbol.name == "__dyn_heap_end"),
-                    None,
-                )
-                if heap is not None:
-                    a.address(7, heap)
-                    a.emit(isa.load(4, 1, 7))
-                    have_heap = self.unique()
+                if self.target.memory_safety:
                     a.emit(isa.alu("cmp", 15, 1, 0))
-                    a.branch("jne", have_heap)
-                a.address(1, "__dyn_heap_start")
-                a.emit(isa.alu("add", 1, 1, 3, True))
-                a.emit(isa.cheap_constant(7, -4))
-                a.emit(isa.alu("and", 1, 1, 7))
-                if heap is not None:
-                    a.label(have_heap)
-                a.emit(isa.alu("cmp", 15, 2, 1))
-                a.branch("jb", "_stack_overflow")
+                    a.branch("je", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+                    self.guard_stack_subtraction(1)
+                a.emit(isa.alu("sub", 2, 14, 1))
+                if self.target.memory_safety:
+                    self.guard_stack_floor(2)
+                else:
+                    self.mask_ram_address(2)
                 a.emit(isa.mov(14, 2))
                 a.emit(isa.mov(1, 2))
             elif op == "stack_restore":
@@ -1349,7 +1407,11 @@ class Backend:
         for f in self.module.functions:
             self.function(f)
         if self.needs_stack_overflow:
-            a.trap("_stack_overflow")
+            a.label("_stack_overflow")
+            if self.target.strict_isa:
+                a.branch("jmp", "_stack_overflow")
+            else:
+                a.emit(isa.halt())
         data = [
             g for section in ("rodata", "data") for g in self.module.globals
             if g.section == section
