@@ -38,6 +38,7 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.algebra import simplify_narrow_store_operands
 from .middle.ssa.loop_memory import forward_available_loads
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
@@ -356,6 +357,11 @@ class Compiler:
             for function in ir.functions:
                 if forward_available_loads(function):
                     propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("narrow_store_truncation"):
+            for function in ir.functions:
+                if simplify_narrow_store_operands(function):
                     remove_dead_values(function)
                     verify(function)
         remove_unreachable_symbols(ir)

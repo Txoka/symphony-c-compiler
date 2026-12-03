@@ -24,6 +24,9 @@ OPTIMIZATIONS = {
     # Apply no-growth integer identities such as x+0, x*1, and self-comparisons.
     "algebraic_simplification": True,
 
+    # Let byte and halfword stores discard high bits of integer operands.
+    "narrow_store_truncation": True,
+
     # Replace multiply/divide/remainder by powers of two with shifts or masks.
     "strength_reduction": True,
 

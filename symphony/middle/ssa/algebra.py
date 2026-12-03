@@ -63,3 +63,34 @@ def simplify_algebra(function):
         blocks.append(BasicBlock(block.label, rewritten))
     function.blocks = blocks
     return changed
+
+def simplify_narrow_store_operands(function):
+    """Let byte and halfword stores truncate integer SSA operands."""
+    definitions = {
+        item.dst: item for block in function.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    changed = False
+    for block in function.blocks:
+        for index, item in enumerate(block.instructions):
+            if item.op != "store" or item.type.kind != "int" or item.type.size not in (1, 2):
+                continue
+            address, value = item.args
+            source = value
+            while True:
+                cast = definitions.get(source)
+                if cast is None or cast.op != "cast" or cast.type.kind != "int":
+                    break
+                original = definitions.get(cast.args[0])
+                if (
+                    original is None or original.type.kind != "int"
+                    or min(cast.type.size, original.type.size) < item.type.size
+                ):
+                    break
+                source = cast.args[0]
+            if source != value:
+                block.instructions[index] = Instruction(
+                    "store", None, (address, source), item.type,
+                )
+                changed = True
+    return changed
