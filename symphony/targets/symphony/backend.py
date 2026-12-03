@@ -10,7 +10,12 @@ from .config import Image, Target
 from ...middle.analysis.cfg import build_cfg
 from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.model import CompileError, align_up
-from ...middle.ssa.allocate import copy_coalescing_groups, integer_register_casts, interference_graph
+from ...middle.ssa.allocate import (
+    copy_coalescing_groups,
+    integer_register_casts,
+    interference_graph,
+    register_clobber_conflicts,
+)
 from ...middle.ssa.optimizations import enabled
 
 
@@ -42,7 +47,20 @@ class Backend:
         self.bss_clear_unroll = None
         self.sp_frame = None
         self.last_spill = None
+        self.frame_addresses = {}
         self.select_bss_sections()
+        self.symbol_literals = {}
+        self.far_bss_symbols = set()
+        if (
+            enabled("wide_bss_address_pool") and not target.pic
+            and target.load_address <= 0xFFFF
+        ):
+            offset = 0
+            for global_ in self.bss_globals():
+                offset = align_up(offset, global_.symbol.type.align)
+                if target.load_address + offset > 0xFFFF:
+                    self.far_bss_symbols.add(global_.symbol.key)
+                offset += global_.symbol.type.size
 
     def unique(self):
         self.private_id += 1
@@ -422,15 +440,47 @@ class Backend:
 
         return False
 
+    def _frame_address_is_live(self, prior, base, register):
+        """Check that the straight-line code since setup preserves both registers."""
+        position, label_count, fixup_count = prior
+        a = self.a
+        if (
+            not 0 <= len(a.code) - position <= 64 or label_count != len(a.labels)
+            or fixup_count != len(a.fixups)
+        ):
+            return False
+        protected = {isa.register_name(base), isa.register_name(register)}
+        for _, name, operands in decode_text(a.code[position:], self.target):
+            if name in ("cmp", "store_8", "store_16", "store_32"):
+                continue
+            if name not in isa.ALU and name not in ("load_8", "load_16", "load_32"):
+                return False
+            if operands[0] in protected:
+                return False
+        return True
+
     def slot_address(self, offset, r=7):
+        a = self.a
+        base = ABI.frame_pointer if self.sp_frame is None else isa.Register.SP
+        key = base, offset, self.sp_frame
+        reuse = enabled("reuse_frame_address_registers") and r not in (
+            base, ABI.status_register,
+        )
+        if reuse:
+            saved = self.frame_addresses.get(r)
+            if saved is not None and saved[0] == key and self._frame_address_is_live(
+                saved[1], base, r
+            ):
+                return
         if self.sp_frame is not None:
-            self.a.emit(isa.alu("add", r, 14, self.sp_frame - offset, True))
-            return
-        if offset <= 0xFFFF:
-            self.a.emit(isa.alu("sub", r, ABI.frame_pointer, offset, True))
+            a.emit(isa.alu("add", r, base, self.sp_frame - offset, True))
+        elif offset <= 0xFFFF:
+            a.emit(isa.alu("sub", r, base, offset, True))
         else:
-            self.a.emit(isa.cheap_constant(r, offset))
-            self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
+            a.emit(isa.cheap_constant(r, offset))
+            a.emit(isa.alu("sub", r, base, r))
+        if reuse:
+            self.frame_addresses[r] = key, (len(a.code), len(a.labels), len(a.fixups))
 
     def folded_frame_address(self, operator, left, right, destination):
         """Emit a frame address plus a constant with one immediate operation."""
@@ -470,6 +520,13 @@ class Backend:
         else:
             self.a.emit(code)
 
+    def emit_symbol_address(self, register, symbol):
+        if symbol in self.far_bss_symbols:
+            label = self.symbol_literals.setdefault(symbol, f"@address.{symbol}")
+            self.a.load_constant(register, 0, label, literal_symbol=symbol)
+        else:
+            self.a.address(register, symbol)
+
     def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
@@ -481,7 +538,7 @@ class Backend:
             if definition.op == "const":
                 self.emit_value_constant(r, definition.extra)
             elif definition.op == "global_addr":
-                self.a.address(r, definition.extra)
+                self.emit_symbol_address(r, definition.extra)
             elif definition.op == "local_addr":
                 self.slot_address(self.locals[definition.extra], r)
             return
@@ -857,8 +914,29 @@ class Backend:
             self.a.emit(isa.alu("asr" if t.signed else "lsr", r, r, shift, True))
 
     def comparison(self, op, signed, left=1, right=2, *, immediate=False, result=1):
+        flags = ABI.status_register
+        if enabled("compare_flag_extraction"):
+            # Equality is flag bit 0, unsigned less-than bit 1, and
+            # signed less-than bit 2. A register comparison can swap
+            # operands to extract greater-than using the same flag.
+            # Leave comparisons against zero to the independently
+            # switchable nonzero materialization path.
+            if op == "==" or (op == "!=" and not (immediate and right == 0)):
+                self.a.emit(isa.alu("cmp", flags, left, right, immediate))
+                self.a.emit(isa.alu("and", result, flags, 1, True))
+                if op == "!=":
+                    self.a.emit(isa.alu("xor", result, result, 1, True))
+                return
+            if op == "<" or (op == ">" and not immediate):
+                if op == ">":
+                    left, right = right, left
+                self.a.emit(isa.alu("cmp", flags, left, right, immediate))
+                self.a.emit(isa.alu("lsr", result, flags, 2 if signed else 1, True))
+                if not signed:
+                    self.a.emit(isa.alu("and", result, result, 1, True))
+                return
         yes, end = self.unique(), self.unique()
-        self.a.emit(isa.alu("cmp", ABI.status_register, left, right, immediate))
+        self.a.emit(isa.alu("cmp", flags, left, right, immediate))
         self.a.branch(self.condition_jump(op, signed), yes)
         compact = enabled("compact_boolean_materialization")
         self.a.emit(isa.mov(result, 0) if compact else isa.constant(result, 0))
@@ -1082,8 +1160,21 @@ class Backend:
             and not self.target.pic and not call_indexes
             and len(f.params) <= len(ABI.argument_registers)
         )
-        live_through = {} if reuse_arguments else None
+        explicit_clobbers = (
+            enabled("explicit_call_register_constraints")
+            and enabled("accurate_call_result_liveness")
+        )
+        live_through = {} if reuse_arguments or explicit_clobbers else None
         graph, across_calls = interference_graph(f, live_through=live_through)
+        hard_conflicts = {}
+        if explicit_clobbers:
+            call_registers = ABI.caller_saved | {ABI.link_register}
+            # Tail calls leave the function, so there is no live-through edge.
+            clobbers = {
+                id(instructions[index]): call_registers for index in call_indexes
+                if instructions[index].op not in ("tailcall", "direct_tailcall")
+            }
+            hard_conflicts = register_clobber_conflicts(live_through, clobbers)
         groups = copy_coalescing_groups(f, live_values, graph, pinned)
         group_for = {
             value: index for index, group in enumerate(groups) for value in group
@@ -1150,11 +1241,12 @@ class Backend:
                     for neighbour in group_graph[group]
                     for other in groups[neighbour]
                 }
-                choices = (
-                    callee_registers
-                    if any(value in across_calls for value in values)
-                    else [3, 4, 5, 6, *callee_registers]
-                )
+                if explicit_clobbers:
+                    for value in values:
+                        forbidden.update(hard_conflicts.get(value, ()))
+                choices = [3, 4, 5, 6, *callee_registers]
+                if not explicit_clobbers and any(value in across_calls for value in values):
+                    choices = callee_registers
                 register = next((item for item in choices if item not in forbidden), None)
                 if register is not None:
                     registers.update((value, register) for value in values)
@@ -1241,6 +1333,27 @@ class Backend:
                 instructions, [groups[index] for index in ordered], graph, live_through
             )
 
+        if enabled("short_lived_return_registers"):
+            for block in f.blocks:
+                for call, consumer in zip(block.instructions, block.instructions[1:]):
+                    value = call.dst
+                    group = group_for.get(value)
+                    if (
+                        call.op in ("call", "direct_call")
+                        and group is not None and len(groups[group]) == 1
+                        and value not in pinned and (
+                            ABI.return_register not in hard_conflicts.get(value, ())
+                            if explicit_clobbers else value not in across_calls
+                        )
+                        and consumer.op in ("branch_if", "cbranch_if", "halt", "return")
+                        and value in consumer.args and len(use_indexes[value]) == 1
+                        and all(
+                            self.register_values.get(other) != ABI.return_register
+                            for other in graph.get(value, ())
+                        )
+                    ):
+                        self.register_values[value] = ABI.return_register
+
         # The same interference checks that made a web safe to coalesce
         # in a register also let an entirely spilled web share one word.
         spilled = [group for group in groups if not (group & self.register_values.keys())]
@@ -1266,6 +1379,7 @@ class Backend:
         self.sp_frame = None
         self.reuse_leaf_operands = False
         self.last_spill = None
+        self.frame_addresses.clear()
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
@@ -1575,7 +1689,12 @@ class Backend:
                             destination = self.register_values.get(i.dst, 1)
                             source = self.operand_register(offset, 1)
                             scratch = 2 if operand_scratch == source == 1 else operand_scratch
-                            a.add_symbol(destination, source, definition.extra, scratch)
+                            symbol = definition.extra
+                            if symbol in self.far_bss_symbols:
+                                self.emit_symbol_address(scratch, symbol)
+                                a.emit(isa.alu("add", destination, source, scratch))
+                            else:
+                                a.add_symbol(destination, source, symbol, scratch)
                             self.put(i.dst, destination)
                             break
                     else:
@@ -1821,7 +1940,7 @@ class Backend:
                 end = align_up(end, g.symbol.type.align)
                 labels[g.symbol.key] = end
                 end += len(g.data)
-            for label in self.constant_pool.values():
+            for label in (*self.constant_pool.values(), *self.symbol_literals.values()):
                 address = align_up(end, 4)
                 labels[label] = address
                 if self.target.load_address + address <= 0xFFFF:
@@ -1847,7 +1966,12 @@ class Backend:
         for g in data:
             a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
             a.emit_data(g.data)
-        for value, label in self.constant_pool.items():
+        literals = list(self.constant_pool.items())
+        literals.extend(
+            (self.target.load_address + a.labels[symbol], label)
+            for symbol, label in self.symbol_literals.items()
+        )
+        for value, label in literals:
             address = a.labels[label]
             if self.target.load_address + address > 0xFFFF:
                 del a.labels[label]

@@ -38,6 +38,8 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.fuse_branches import fuse_sign_bit_branches
+from .middle.ssa.induction import merge_equal_inductions
 from .middle.ssa.algebra import simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
@@ -390,6 +392,12 @@ class Compiler:
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
+        if optimization_enabled("equivalent_induction_merging"):
+            for function in ir.functions:
+                if merge_equal_inductions(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
         if optimization_enabled("shared_scaled_address_recurrences"):
             for function in ir.functions:
                 if reduce_scaled_induction_strength(function):
@@ -464,6 +472,8 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     for function in module.functions:
+        if optimization_enabled("sign_bit_branch_fusion"):
+            fuse_sign_bit_branches(function)
         remove_dead_values(function)
         verify(function)
         simplify_control_flow(function)

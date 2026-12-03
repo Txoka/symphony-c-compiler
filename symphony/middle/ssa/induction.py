@@ -591,3 +591,63 @@ def convert_pointer_limit_loops(function):
                 predicate.type = pointer_phi.type
                 return True
     return False
+
+
+def merge_equal_inductions(function):
+    """Share loop phis with equal initial values and equal steps on every latch."""
+    cfg = build_cfg(function)
+    definitions = {
+        item.dst: item for block in cfg.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    constants = {
+        value: item.extra for value, item in definitions.items()
+        if item.op == "const"
+    }
+
+    def resolve(value):
+        while value in definitions and definitions[value].op == "copy":
+            value = definitions[value].args[0]
+        return value
+
+    changed = False
+    for loop in find_natural_loops(build_dominator_tree(cfg)):
+        header = cfg.by_label[loop.header]
+        signatures = {}
+        copies = {}
+        for phi in header.instructions:
+            if phi.op != "phi" or not phi.type.integer:
+                continue
+            signature = {}
+            for predecessor, incoming in phi.extra:
+                value = resolve(incoming)
+                if value is None:
+                    break
+                if predecessor not in loop.blocks:
+                    signature[predecessor] = (
+                        ("constant", constants[value]) if value in constants else ("value", value)
+                    )
+                else:
+                    update = _step_from(definitions.get(value), phi.dst, constants, resolve)
+                    if update is None:
+                        break
+                    operator, operand = update
+                    step = constants[operand]
+                    signature[predecessor] = ("step", step if operator == "+" else -step)
+            else:
+                key = phi.type, tuple(sorted(signature.items()))
+                first = signatures.setdefault(key, phi.dst)
+                if first != phi.dst:
+                    copies[phi.dst] = Instruction("copy", phi.dst, (first,), phi.type)
+        if copies:
+            header.instructions = [
+                item for item in header.instructions if item.dst not in copies
+            ]
+            position = next(
+                (i for i, item in enumerate(header.instructions)
+                 if item.op not in ("label", "phi")),
+                len(header.instructions),
+            )
+            header.instructions[position:position] = copies.values()
+            changed = True
+    return changed

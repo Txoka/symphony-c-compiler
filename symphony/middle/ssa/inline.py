@@ -1,4 +1,4 @@
-"""Inline non-recursive, single-call-site functions directly on persistent SSA.
+"""Inline non-recursive functions directly on persistent SSA.
 
 A true SSA-preserving clone: the callee's blocks (each already valid SSA) are
 copied into the caller with every value id and block label remapped through
@@ -19,6 +19,7 @@ A void callee, or a call whose result is unused, needs no such phi.
 """
 
 from collections import defaultdict, deque
+from dataclasses import replace
 
 from ..ir import BasicBlock, Instruction
 from ..analysis.cfg import prune_unreachable_blocks
@@ -134,12 +135,23 @@ def _select_candidates(module):
         )
         caller = call_list[0][0] if call_list else None
         call_block = call_list[0][1] if call_list else None
+        same_caller_pair = (
+            enabled("same_caller_leaf_inlining")
+            and len(call_list) == incoming_edges[function.name] == 2
+            and all(site[0] is caller for site in call_list)
+            and not calls
+            and len(body) <= 32
+            and not find_natural_loops(build_dominator_tree(build_cfg(function)))
+        )
         if (
             function.name != "_start"
             and function.name not in observable
             and caller is not None
-            and (len(call_list) == 1 or trivial_runtime_wrapper)
-            and incoming_edges[function.name] == 1
+            and (
+                same_caller_pair
+                or ((len(call_list) == 1 or trivial_runtime_wrapper)
+                    and incoming_edges[function.name] == 1)
+            )
             and caller is not function
             and not _reaches(edges, function.name, caller.name)
             and not any(
@@ -193,8 +205,7 @@ def _clone_callee(callee, caller, call_instruction, inline_id):
     ``(cloned_blocks, continuation_label)``; ``caller`` is mutated in place
     (``values``, ``locals`` extended) but its own ``blocks`` are untouched --
     splicing them in is the caller's job. ``callee`` is pruned to only its
-    reachable blocks first (in place -- a candidate has exactly one call
-    site, so it is only ever cloned once): dead code after a ``return`` (the
+    reachable blocks first: dead code after a ``return`` (the
     lowerer's own trailing ``const 0; return 0;`` idiom for a function whose
     real return already covers every path) would otherwise still count as a
     predecessor of the continuation block's phi despite never running,
@@ -220,11 +231,19 @@ def _clone_callee(callee, caller, call_instruction, inline_id):
     }
     continuation = f"{caller.name}.inline{inline_id}.return"
 
-    caller.locals.extend(
+    locals_to_clone = [
         parameter for parameter in callee.params
         if parameter.key not in promoted_parameters
+    ] + callee.locals
+    occupied_keys = {symbol.key for symbol in caller.params + caller.locals}
+    local_keys = {
+        symbol.key: f"{symbol.key}.inline{inline_id}"
+        for symbol in locals_to_clone if symbol.key in occupied_keys
+    }
+    caller.locals.extend(
+        replace(symbol, key=local_keys[symbol.key]) if symbol.key in local_keys else symbol
+        for symbol in locals_to_clone
     )
-    caller.locals.extend(callee.locals)
 
     param_addresses = {}
     binding = []
@@ -234,8 +253,9 @@ def _clone_callee(callee, caller, call_instruction, inline_id):
         address = caller.values
         caller.values += 1
         param_addresses[parameter.key] = address
+        key = local_keys.get(parameter.key, parameter.key)
         binding.append(
-            Instruction("local_addr", address, (), pointer(parameter.type), parameter.key)
+            Instruction("local_addr", address, (), pointer(parameter.type), key)
         )
         binding.append(
             Instruction("store", args=(address, call_instruction.args[index]), type=parameter.type)
@@ -245,6 +265,8 @@ def _clone_callee(callee, caller, call_instruction, inline_id):
         return value_map[value] if isinstance(value, int) else value
 
     def remap_extra(instruction):
+        if instruction.op == "local_addr":
+            return local_keys.get(instruction.extra, instruction.extra)
         if instruction.op == "phi":
             return tuple((label_map[label], remap_value(value)) for label, value in instruction.extra)
         if instruction.op in ("label", "jump"):
@@ -484,7 +506,7 @@ def _settle(function, candidates, edges, inline_id):
 
 
 def inline_single_call_functions(module):
-    """Inline every candidate into its sole caller, splicing a true SSA clone
+    """Inline each candidate into its caller, splicing a true SSA clone
     of the callee's blocks directly into the caller's block list.
 
     Candidates are settled bottom-up: a candidate that itself calls another

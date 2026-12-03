@@ -11,6 +11,15 @@ cannot be disabled through this registry.
 """
 
 OPTIMIZATIONS = {
+    # Keep a call result eligible for volatile registers at its definition.
+    "accurate_call_result_liveness": True,
+
+    # Model hard-register conflicts from per-instruction call clobbers.
+    "explicit_call_register_constraints": True,
+
+    # Prefer the ABI return register for a result immediately tested or returned.
+    "short_lived_return_registers": True,
+
     # Fold constants through reachable CFG paths, simplify constant branches,
     # and discard infeasible edges using sparse conditional constant propagation.
     "sccp": True,
@@ -48,6 +57,9 @@ OPTIMIZATIONS = {
 
     # Share a scaled cursor when identical address sites are the base’s only uses.
     "shared_scaled_address_recurrences": True,
+
+    # Share equal induction values across all loop entry and latch edges.
+    "equivalent_induction_merging": True,
 
     # Derive nearby scaled addresses from an already computed base cursor.
     "affine_address_base_sharing": True,
@@ -99,6 +111,9 @@ OPTIMIZATIONS = {
     # Reuse a load proven available on every incoming edge.
     "cross_block_load_forwarding": True,
 
+    # Forward indexed word loads across a join if all incoming paths agree.
+    "forward_indexed_word_loads": True,
+
     # Promote nonescaping scalar slots initialized once after calls are inlined.
     "post_inline_private_slot_promotion": True,
 
@@ -116,10 +131,16 @@ OPTIMIZATIONS = {
     # original comparison predicate.
     "comparison_zero_test_fusion": True,
 
+    # Use signed branches to test the high bit of a machine word.
+    "sign_bit_branch_fusion": True,
+
     # Combine matching unsigned remainder and quotient operations into one
     # __dyn_udivmod_pair call. The alias-aware policy below only affects how
     # far this enabled matcher may search.
     "paired_divmod": True,
+
+    # Use the divisor sign-bit guard to bound both parallel shift recurrences.
+    "unsigned_divisor_shift_guard": True,
 
     # Allow paired_divmod to cross stores proven to target distinct local
     # objects. False makes every intervening store stop the matcher.
@@ -220,11 +241,20 @@ OPTIMIZATIONS = {
     # Materialize Boolean results using single-instruction constants.
     "compact_boolean_materialization": True,
 
+    # Extract Boolean comparison results directly from the status word.
+    "compare_flag_extraction": True,
+
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
+
+    # Load provably far BSS addresses through the reachable literal pool.
+    "wide_bss_address_pool": True,
+
+    # Reuse a frame address in the same register across straight-line code.
+    "reuse_frame_address_registers": True,
 
     # Set up outgoing register arguments as parallel moves where possible.
     "parallel_call_arguments": True,
@@ -300,6 +330,9 @@ OPTIMIZATIONS = {
     # Inline non-recursive functions with one surviving direct call site, plus
     # eligible trivial runtime forwarding wrappers.
     "single_call_inlining": True,
+
+    # Clone small acyclic leaves called twice in one caller.
+    "same_caller_leaf_inlining": True,
 
     # Guard single-call inlining of a loop callee inside a caller loop using
     # caller-live-at-call plus callee peak-live pressure. False disables only

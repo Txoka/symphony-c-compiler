@@ -10,6 +10,7 @@ a copy thereof).  An unproven store or call is a full memory barrier.
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..ir import Instruction
+from .optimizations import enabled
 
 
 MEMORY_BARRIERS = {
@@ -145,6 +146,7 @@ def forward_available_loads(function):
         if item.dst is not None
     }
     keys = {}
+    wide_indexed_loads = enabled("forward_indexed_word_loads")
 
     def address_key(value):
         if value in keys:
@@ -156,6 +158,8 @@ def forward_available_loads(function):
                 result = (item.op, item.extra, item.type.size)
             elif item.op == "copy":
                 result = address_key(item.args[0])
+            elif wide_indexed_loads and item.op == "cast":
+                result = ("cast", item.type, address_key(item.args[0]))
             elif item.op == "binary" and item.extra in ("+", "-", "*", "<<"):
                 result = (
                     item.extra, item.type.kind, item.type.size, item.type.signed,
@@ -180,13 +184,24 @@ def forward_available_loads(function):
         for index, item in enumerate(block.instructions):
             if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
                 available.clear()
-            # A narrow reload also carries an extension cost on some paths.
-            # Leave wide loads to a pass with a register-pressure cost model.
-            if item.op != "load" or item.type.size >= 4 or "volatile" in item.type.qualifiers:
+            if item.op != "load" or "volatile" in item.type.qualifiers:
                 continue
-            key = address_key(item.args[0]), item.type
+            address = address_key(item.args[0])
+            # An indexed word reload also repeats address generation, so
+            # restrict word forwarding to addresses with that extra cost.
+            if item.type.size >= 4 and not (
+                wide_indexed_loads and address[0] == "+"
+                and any(operand[0] in ("<<", "*") for operand in address[-1])
+            ):
+                continue
+            key = address, item.type
             previous = available.get(key)
-            if previous is not None and previous[0] != label:
+            # For word loads require a join: the saved address work is
+            # then paid on every predecessor, rather than one branch only.
+            if (
+                previous is not None and previous[0] != label
+                and (item.type.size < 4 or len(block.predecessors) > 1)
+            ):
                 block.instructions[index] = Instruction(
                     "copy", item.dst, (previous[1],), item.type,
                 )

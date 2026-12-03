@@ -117,7 +117,8 @@ def interference_graph(function, *, live_through=None):
             if live_through is not None:
                 live_through[id(item)] = live - {item.dst}
             if item.op in ("call", "direct_call") or (item.op == "binary" and item.extra in ("*", "/", "%")):
-                across.update(live)
+                # A call's result is defined after the clobber.
+                across.update(live - {item.dst} if enabled("accurate_call_result_liveness") else live)
             if item.dst is not None:
                 interfering = live - {item.dst}
                 if item.op == "cast" and (item.dst, item.args[0]) in word_casts:
@@ -131,6 +132,15 @@ def interference_graph(function, *, live_through=None):
                     live.discard(item.dst)
             live.update(value for value in item.args if isinstance(value, int))
     return graph, across
+
+
+def register_clobber_conflicts(live_through, clobbers):
+    """Map each value to hard registers clobbered during its live range."""
+    conflicts = {}
+    for instruction, registers in clobbers.items():
+        for value in live_through[instruction]:
+            conflicts.setdefault(value, set()).update(registers)
+    return conflicts
 
 
 def copy_coalescing_groups(function, values, graph, pinned=None):
