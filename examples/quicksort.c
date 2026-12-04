@@ -4,9 +4,9 @@
 /* Configuration                                                             */
 /* ========================================================================= */
 
-#ifdef QUICKSORT_FIXED_62
+#ifdef QUICKSORT_FIXED_SCREEN_SETTING
 #undef SCREEN_SETTING
-#define SCREEN_SETTING 62u
+#define SCREEN_SETTING QUICKSORT_FIXED_SCREEN_SETTING
 typedef unsigned char bar_value;
 #else
 #ifndef SCREEN_SETTING
@@ -72,27 +72,50 @@ typedef QUICKSORT_VALUE_TYPE bar_value;
 /* Data                                                                      */
 /* ========================================================================= */
 
-/* Precomputed with the same xorshift32 Fisher-Yates shuffle used below. */
-#if defined(QUICKSORT_FIXED_62)
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 62u
+/* Precomputed xorshift32 Fisher–Yates shuffle, seed 84435. */
 static bar_value values[ELEMENT_COUNT] = {
-    137, 36, 127, 221, 197, 225, 205, 12, 173, 8, 122, 202, 159, 130, 9, 62,
-    24, 238, 81, 204, 92, 162, 37, 232, 104, 13, 45, 128, 252, 84, 111, 103,
-    18, 72, 102, 239, 217, 31, 227, 181, 106, 149, 52, 219, 68, 40, 123, 39,
-    89, 109, 63, 112, 226, 220, 250, 244, 216, 234, 58, 118, 156, 78, 70, 185,
-    199, 87, 163, 171, 176, 198, 138, 15, 77, 228, 17, 5, 148, 21, 172, 11,
-    65, 192, 85, 66, 158, 10, 54, 174, 4, 49, 150, 97, 246, 98, 155, 195,
-    194, 237, 243, 23, 215, 64, 38, 107, 231, 154, 61, 7, 60, 30, 184, 189,
-    50, 177, 151, 99, 140, 2, 117, 144, 76, 153, 94, 26, 56, 20, 223, 44,
-    182, 19, 164, 212, 187, 229, 83, 91, 249, 33, 27, 247, 168, 175, 230, 41,
-    67, 46, 32, 145, 22, 35, 114, 14, 242, 209, 29, 34, 74, 69, 3, 191,
-    28, 42, 179, 222, 90, 135, 206, 186, 16, 125, 110, 251, 113, 196, 165, 53,
-    73, 157, 210, 121, 136, 188, 190, 236, 126, 240, 25, 248, 120, 141, 55, 57,
-    169, 166, 133, 95, 207, 79, 132, 142, 71, 208, 211, 170, 214, 167, 82, 134,
-    119, 146, 80, 143, 178, 129, 116, 213, 124, 1, 233, 245, 105, 51, 100, 101,
-    59, 147, 180, 43, 203, 47, 183, 96, 75, 218, 108, 235, 200, 131, 86, 193,
-    160, 201, 139, 152, 48, 88, 161, 241, 93, 115, 224, 6,
+    90, 3, 193, 29, 176, 218, 241, 25, 201, 85, 97, 167, 17, 1, 61, 166,
+    235, 5, 227, 162, 244, 211, 12, 92, 225, 54, 68, 178, 23, 100, 59, 165,
+    105, 4, 41, 104, 215, 35, 62, 11, 37, 182, 16, 21, 152, 75, 154, 195,
+    136, 9, 250, 141, 83, 175, 82, 7, 53, 158, 76, 8, 36, 15, 192, 86,
+    210, 135, 122, 6, 231, 119, 200, 66, 138, 133, 93, 219, 89, 151, 125, 196,
+    69, 18, 252, 30, 236, 57, 22, 101, 10, 130, 20, 28, 230, 103, 184, 222,
+    128, 124, 13, 163, 168, 51, 33, 142, 109, 63, 56, 161, 129, 131, 32, 247,
+    38, 149, 110, 45, 170, 233, 80, 137, 164, 191, 189, 251, 179, 248, 52, 214,
+    169, 183, 155, 203, 159, 190, 239, 77, 160, 116, 132, 234, 172, 181, 205, 118,
+    111, 147, 108, 46, 67, 187, 221, 249, 194, 216, 47, 31, 153, 70, 209, 232,
+    94, 123, 117, 217, 42, 208, 224, 14, 81, 115, 73, 173, 245, 71, 19, 134,
+    72, 112, 174, 91, 139, 78, 65, 87, 24, 226, 39, 50, 113, 120, 140, 43,
+    202, 177, 114, 206, 213, 240, 84, 150, 237, 204, 95, 96, 212, 2, 148, 126,
+    180, 186, 27, 55, 40, 107, 188, 99, 64, 88, 127, 197, 156, 207, 58, 102,
+    145, 98, 60, 157, 171, 146, 242, 48, 144, 49, 199, 223, 220, 34, 228, 229,
+    243, 143, 246, 74, 44, 185, 238, 26, 121, 106, 198, 79,
+};
+#elif defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 32u
+/* Precomputed xorshift32 Fisher–Yates shuffle, seed 40343. */
+static bar_value values[ELEMENT_COUNT] = {
+    60, 109, 1, 101, 127, 71, 74, 59, 105, 31, 69, 3, 108, 53, 130, 30,
+    95, 25, 2, 58, 14, 41, 63, 84, 75, 34, 33, 7, 126, 46, 125, 111,
+    65, 110, 103, 112, 106, 102, 96, 89, 5, 118, 50, 73, 10, 86, 104, 51,
+    93, 11, 68, 97, 61, 45, 28, 18, 43, 119, 124, 123, 39, 67, 76, 116,
+    72, 40, 37, 83, 113, 38, 56, 90, 88, 21, 16, 36, 17, 27, 20, 81,
+    85, 114, 19, 91, 57, 70, 66, 13, 80, 42, 78, 62, 64, 26, 15, 44,
+    22, 55, 98, 131, 35, 107, 82, 99, 128, 94, 100, 54, 47, 92, 115, 132,
+    120, 9, 12, 6, 8, 122, 77, 32, 87, 52, 48, 4, 79, 129, 117, 29,
+    121, 49, 24, 23,
+};
+#elif defined(QUICKSORT_FIXED_SCREEN_SETTING) && SCREEN_SETTING == 16u
+/* Precomputed xorshift32 Fisher–Yates shuffle, seed 42783. */
+static bar_value values[ELEMENT_COUNT] = {
+    9, 31, 16, 42, 36, 24, 51, 44, 62, 34, 43, 66, 25, 39, 29, 46,
+    5, 30, 63, 17, 13, 61, 20, 52, 4, 8, 37, 19, 50, 32, 38, 64,
+    57, 56, 59, 10, 53, 47, 14, 33, 3, 55, 22, 21, 18, 58, 45, 1,
+    6, 2, 60, 40, 49, 12, 15, 7, 26, 54, 48, 23, 35, 28, 41, 67,
+    65, 11, 68, 27,
 };
 #elif SCREEN_SETTING == 64u
+/* Precomputed Fisher–Yates permutation. */
 static bar_value values[ELEMENT_COUNT] = {
     68, 62, 135, 199, 190, 21, 51, 198, 76, 254, 244, 4, 219, 157, 39, 34,
     5, 185, 255, 224, 173, 12, 29, 7, 123, 46, 105, 101, 158, 142, 155, 96,
@@ -199,7 +222,7 @@ static unsigned int finalized_color[ELEMENT_COUNT];
 /* Array initialization                                                      */
 /* ========================================================================= */
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_SCREEN_SETTING)
 static unsigned int rng_state = RANDOM_SEED;
 
 static void initialize_values(void)
@@ -257,6 +280,12 @@ static void shuffle_values(void)
 /* Rendering                                                                 */
 /* ========================================================================= */
 
+/* These render paths have been measured on the fixed 16 and 32 examples. */
+#if defined(QUICKSORT_FIXED_SCREEN_SETTING) && (SCREEN_SETTING == 16u || \
+    (SCREEN_SETTING == 32u && !defined(QUICKSORT_FAST_ANIMATION)))
+#define QUICKSORT_COMPACT_RENDERING
+#endif
+
 #if ANTIALIAS_TOP
 /* Fractions are in quarters. Masks keep the packed RGB lanes independent. */
 static unsigned int quarter_color(unsigned int color, unsigned int quarters)
@@ -266,12 +295,13 @@ static unsigned int quarter_color(unsigned int color, unsigned int quarters)
     if (quarters == 1u)
         return quarter;
 
-    half = (color >> 1) & 0x7F7F7F00u;
+    unsigned int shifted = color >> 1;
+    half = shifted & 0x7F7F7F00u;
     if (quarters == 2u)
         return half;
 
     /* floor(3*c/4) is floor(c/2) + floor(c/4) plus one for c mod 4 == 3. */
-    return half + quarter + (color & (color >> 1) & 0x01010100u);
+    return half + quarter + (color & shifted & 0x01010100u);
 }
 #endif
 
@@ -402,12 +432,24 @@ static void draw_column(
         } while (top < group_limit);
     }
 #endif
+#ifdef QUICKSORT_COMPACT_RENDERING
+    /* The main loop leaves at most three rows. Write the tail without a loop. */
+    if (end - top >= 2u * ROW_BYTES) {
+        *(unsigned int *)top = color;
+        top += ROW_BYTES;
+        *(unsigned int *)top = color;
+        top += ROW_BYTES;
+    }
+    if (top != end)
+        *(unsigned int *)top = color;
+#else
     if (top != end) {
         do {
             *(unsigned int *)top = color;
             top += ROW_BYTES;
         } while (top != end);
     }
+#endif
 }
 
 #undef STORE_FOUR_ROWS
@@ -424,7 +466,11 @@ static void draw_all(unsigned int buffer)
 
 static unsigned int base_color(unsigned int index)
 {
+#if defined(QUICKSORT_COMPACT_RENDERING) && COLOR_NORMAL == 0xFFFFFFFFu
+    return ~finalized_color[index];
+#else
     return finalized_color[index] ^ COLOR_NORMAL;
+#endif
 }
 
 static void mark_finalized(unsigned int index)
@@ -462,7 +508,13 @@ static unsigned int back_buffer;
  * time it was displayed.
  */
 
+#ifdef QUICKSORT_COMPACT_RENDERING
+/* A terminator lets the restore loop carry just a cursor across draws. */
+#define HIGHLIGHT_END (NO_INDEX + 1u)
+static unsigned int previous_highlight[2][4];
+#else
 static unsigned int previous_highlight[2][3];
+#endif
 
 /* ========================================================================= */
 /* Visualization                                                             */
@@ -488,6 +540,12 @@ static void restore_if_visible(
     draw_column(buffer, index, base_color(index));
 }
 
+#ifdef QUICKSORT_FAST_ANIMATION
+/* A completed swap updates the presented buffer first. Repair the same
+ * columns in the other buffer before its next presentation. */
+static unsigned int pending_swap[2] = { NO_INDEX, NO_INDEX };
+#endif
+
 enum HighlightStyle {
     SCAN_HIGHLIGHTS,
     SWAP_HIGHLIGHTS,
@@ -507,6 +565,9 @@ static void visualize(
     enum HighlightStyle style
 )
 {
+#ifdef QUICKSORT_COMPACT_RENDERING
+    const unsigned int *colors = highlight_colors[style];
+#endif
     unsigned int buffer = back_buffer;
     unsigned int *previous = previous_highlight[0];
 
@@ -514,7 +575,38 @@ static void visualize(
         previous = previous_highlight[1];
     }
 
+#ifdef QUICKSORT_FAST_ANIMATION
+    restore_if_visible(buffer, pending_swap[0], h0, h1, h2);
+    restore_if_visible(buffer, pending_swap[1], h0, h1, h2);
+    if (style != SCAN_HIGHLIGHTS && h1 != NO_INDEX) {
+        pending_swap[0] = h0;
+        pending_swap[1] = h1;
+    } else {
+        pending_swap[0] = NO_INDEX;
+        pending_swap[1] = NO_INDEX;
+    }
+#endif
+
     /* Swapped columns already receive their new bars through the highlights. */
+#ifdef QUICKSORT_COMPACT_RENDERING
+    for (;;) {
+        unsigned int index = *previous;
+        if (index == HIGHLIGHT_END)
+            break;
+        restore_if_visible(back_buffer, index, h0, h1, h2);
+        ++previous;
+    }
+    previous -= 3u;
+
+    /* Reload the buffer for each draw so it needn't live across calls. */
+    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
+        draw_column(back_buffer, h0, colors[0]);
+    if (h1 != NO_INDEX && h1 != h2)
+        draw_column(back_buffer, h1, colors[1]);
+    if (h2 != NO_INDEX)
+        draw_column(back_buffer, h2, COLOR_PIVOT);
+    buffer = back_buffer;
+#else
     for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
         restore_if_visible(buffer, *old, h0, h1, h2);
 
@@ -525,6 +617,7 @@ static void visualize(
         draw_column(buffer, h1, highlight_colors[style][1]);
     if (h2 != NO_INDEX)
         draw_column(buffer, h2, COLOR_PIVOT);
+#endif
 
     /*
      * Remember what this particular framebuffer now contains.
@@ -581,7 +674,11 @@ static unsigned int partition(
          * orange = pivot
          */
 
-        visualize(j, i, high, SCAN_HIGHLIGHTS);
+#ifdef QUICKSORT_FAST_ANIMATION
+        /* Sample scans. Completed swaps are still shown individually. */
+        if (((j - low) & 7u) == 0u)
+#endif
+            visualize(j, i, high, SCAN_HIGHLIGHTS);
         if (values[j] < pivot) {
             if (i != j) {
 
@@ -589,7 +686,9 @@ static unsigned int partition(
                  * Show impending swap.
                  */
 
+#ifndef QUICKSORT_FAST_ANIMATION
                 visualize(i, j, high, SWAP_HIGHLIGHTS);
+#endif
                 tmp =
                     values[i];
                 values[i] =
@@ -615,7 +714,9 @@ static unsigned int partition(
      */
 
     if (i != high) {
+#ifndef QUICKSORT_FAST_ANIMATION
         visualize(i, high, NO_INDEX, SWAP_HIGHLIGHTS);
+#endif
         tmp =
             values[i];
         values[i] =
@@ -789,7 +890,7 @@ int main(void)
         3u
     );
 
-#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_SCREEN_SETTING)
     initialize_values();
     shuffle_values();
 #endif
@@ -806,6 +907,9 @@ int main(void)
      * Neither buffer initially contains highlights.
      */
 
+#ifdef QUICKSORT_COMPACT_RENDERING
+    previous_highlight[0][3] = previous_highlight[1][3] = HIGHLIGHT_END;
+#endif
     previous_highlight[0][0] =
         NO_INDEX;
     previous_highlight[0][1] =

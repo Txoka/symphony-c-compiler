@@ -130,6 +130,12 @@ OPTIMIZATIONS = {
     # Share a spill slot among compatible values in a copy-related group.
     "spill_slot_coalescing": True,
 
+    # Reuse free argument registers for leaf values clear of lowering scratch.
+    "leaf_argument_register_reuse": True,
+
+    # Use r7 in spill-free leaves and move their lowering scratch to flags.
+    "leaf_scratch_register_reuse": True,
+
     # Rotate eligible loop backedges after register allocation.
     "loop_backedge_layout": True,
 
@@ -151,11 +157,17 @@ OPTIMIZATIONS = {
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
+    # Load wide constants from a literal pool when an absolute load reaches them.
+    "wide_constant_pool": True,
+
     # Set up outgoing register arguments as parallel moves where possible.
     "parallel_call_arguments": True,
 
     # Use a single U16 immediate for a fixed symbolic address where it fits.
     "symbolic_address_relaxation": True,
+
+    # Fold fixed symbol addresses into indexed-address additions.
+    "symbolic_add_immediates": True,
 
     # Load a fixed U16 return address directly into the link register.
     "fixed_return_addresses": True,
@@ -169,6 +181,9 @@ OPTIMIZATIONS = {
 
     # Bypass unconditional branches when the destination remains reachable.
     "branch_threading": True,
+
+    # Remove dead jump bridges and newly exposed fallthrough after threading.
+    "late_branch_cleanup": True,
 
     # Replace safe call-immediately-followed-by-return forms with tail calls.
     "tail_call_elimination": True,
