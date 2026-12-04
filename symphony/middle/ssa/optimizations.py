@@ -170,6 +170,9 @@ OPTIMIZATIONS = {
     # original comparison predicate.
     "comparison_zero_test_fusion": True,
 
+    # Materialize 0/1 directly when both arms only choose a boolean value.
+    "materialize_boolean_diamonds": True,
+
     # Use signed branches to test the high bit of a machine word.
     "sign_bit_branch_fusion": True,
 

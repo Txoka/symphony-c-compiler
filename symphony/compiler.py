@@ -48,7 +48,7 @@ from .middle.ssa.inline import (
     inline_selected_functions, repeated_leaf_inline_saving, select_hot_constant_argument_helper,
     select_repeated_inline_candidates,
 )
-from .middle.ssa.fuse_branches import fuse_sign_bit_branches
+from .middle.ssa.fuse_branches import fuse_sign_bit_branches, materialize_boolean_diamonds
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
 from .middle.ssa.algebra import combine_unsigned_carries, fold_signed_load_bias, simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
@@ -677,6 +677,10 @@ def _finalize_module(module, target):
     for function in module.functions:
         if optimization_enabled("unsigned_carry_combining"):
             combine_unsigned_carries(function)
+        if optimization_enabled("materialize_boolean_diamonds"):
+            if materialize_boolean_diamonds(function):
+                propagate_global_copies(function)
+                verify(function)
         if optimization_enabled("signed_load_bias_folding") and optimization_enabled("unsigned_load_zero_extension"):
             fold_signed_load_bias(function)
         if optimization_enabled("sign_bit_branch_fusion"):
