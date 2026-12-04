@@ -129,8 +129,18 @@ Tags matching `v*` trigger `.github/workflows/release.yml`. The workflow checks
 that the tag matches `pyproject.toml`, runs the test suite, builds and smoke-tests
 CPython 3.10–3.15 wheels for mainstream Linux x86_64/arm64, macOS Intel/Apple
 Silicon, and Windows AMD64/ARM64 targets, builds an sdist, and attaches every
-distribution to a GitHub Release.
-Create a release with, for example, `git tag v0.14.0 && git push origin v0.14.0`.
+distribution to a GitHub Release. The workflow also publishes `cymphony`
+to PyPI through Trusted Publishing. The package installs both `dcc` and
+`scc`. See [CHANGELOG.md](CHANGELOG.md) for version history.
+
+After merging a release PR, tag the merged commit on `main` and push the tag.
+For 0.18.0, use:
+
+```sh
+git fetch origin main
+git tag -a v0.18.0 origin/main -m "Release 0.18.0"
+git push origin v0.18.0
+```
 
 Generate a position-independent image and execute it at another address:
 

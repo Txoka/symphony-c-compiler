@@ -166,11 +166,10 @@ its raw-image-size disadvantages often identify runtime/linker policy instead.
   original predicate.  `examples/comparison_zero_test.c` is the executable
   regression: 96 bytes with the pass disabled, 52 bytes enabled, with both
   branch outcomes checked.
-- [ ] **Short-circuit predicate fusion.** Recognize a compare whose 0/1 result
-  flows through a loop-carried phi/copy and a zero-test before a branch.  Apply
-  only when the alternate incoming value and all uses preserve Boolean
-  semantics.  `insertion_sort.c` currently exposes this form; the existing
-  local comparison-branch fusion cannot cross that phi.
+- [ ] **Generalize predicate fusion through loop-carried phis.** The current
+  pass can thread known incoming results through private continuations.
+  Extend it to more cases where the predicate comes from a comparison along
+  a loop edge and has no observable uses outside the branch.
 - [ ] **General CFG-aware loop transformation and live-out reconstruction
   (deferred advanced work).** Header-controlled bounded loops now retain and
   clone data-dependent internal branches, and known paths handle continues,
@@ -198,8 +197,7 @@ its raw-image-size disadvantages often identify runtime/linker policy instead.
   conservative barriers or invalidations. The general pass reduces a 12-line
   formatted-output regression from 1,822 bytes/12,263 steps to 1,790/11,871,
   and also improves `demo`, `bigprime`, `c_aggregate_compat`, `pi`, `primes`,
-  and `dynamic_sensor_report`. Cross-block and backedge memory facts remain a
-  future MemorySSA/alias-analysis extension.
+  and `dynamic_sensor_report`. Later passes also forward eligible loads across blocks and carry proven scalar memory values across loop backedges.
 - [x] **Known-trip-count analysis and bounded full unrolling.** Canonical
   header-controlled loops of at most four iterations
   are cloned with SSA value remapping and retained side-effect order. The
@@ -268,7 +266,8 @@ its raw-image-size disadvantages often identify runtime/linker policy instead.
   counted byte fill/copy loops and choose a size/cycle-costed inline
   byte/word loop or runtime `memset`/`memcpy` call.  Preserve aliasing,
   overlap, observable bound evaluation, and target byte order.  GCC recognizes
-  the sieve initialization as `memset`; scc currently emits the source loop.
+  the sieve initialization as `memset`. Local zero-fill recognition and aligned
+  word stores are implemented. General copy and fill recognition remains open.
 - [ ] **Extend paired division/remainder.** Pure-region and proven non-aliasing
   local-store pairing are implemented. Add a true two-result IR/ABI operation
   only if it beats the current temporary-slot helper, then cover signed pairs.
@@ -276,12 +275,11 @@ its raw-image-size disadvantages often identify runtime/linker policy instead.
   exposes only `r1` today.
 - [ ] **Dead storage and bounded evaluation.** Prioritize the existing general
   dead-storage/evaluator item for fully known local-object programs.
-  GCC reduces `arena_allocator.c`'s `main` to `mov r1, 1`; scc must
-  prove the local writes and copies unobservable before doing the same.
+  The arena example now folds to one instruction. General dynamic storage and evaluator memory remain open.
 - [ ] **Improve SSA-aware allocation.** CFG liveness, interference, and copy
-  coalescing are implemented. Add hot-loop weighting, more usable volatile
-  homes, spill-slot reuse, and direct allocated-operand emission as specified
-  in the next-branch differential report.
+  coalescing, hot-loop weighting, spill-slot reuse and direct allocated operands
+  are implemented. Extend allocation across more control-flow regions and
+  price caller-save costs and spill placement together.
 - [x] **Comparison measurement hygiene.** The maintained harness now uses
   loader-zeroed BSS for dyncc, counts only GCC text plus initialized data, and
   excludes static BSS startup from step counts. Runtime zeroing requested by
@@ -303,45 +301,27 @@ only when it preserves behavior without increasing final code size or runtime.
 Every iteration includes both local/CFG and call-graph work; these are not two
 one-shot phases.
 
-Remaining work, in dependency and payoff order:
+Implementation details and remaining work:
 
-1. [ ] Build the general CFG-aware loop plan and exit-value reconstruction
-   described above. The initial natural-loop discovery, scalar constant-call
-   evaluator, constant loop-region evaluator, trip-count analysis, and linear
-   retained-effect unroller are complete foundations, not the general loop
-   transformation. First extend them to conditional multi-block bodies,
-   multiple backedges/continues, breaks, multiple exits, and escaping values;
-   retain the existing pass toggles and no-code-growth policy toggle.
-2. [ ] Extend bounded evaluation with private local memory. Nested pure direct
-   calls already share the configurable instruction budget. Keep explicit
-   instruction, recursion-cycle, iteration, and memory limits;
-   reject device operations, volatile access, unknown calls, undefined operations,
-   and writes outside private evaluator state. Immutable global-byte reads and
-   scalar call/loop evaluation are already implemented.
-3. [ ] Add general dead-storage and dead-allocation elimination. Remove unused
-   fixed local storage, VLA `stack_alloc` operations, and other allocation-like
-   setup when the object cannot be accessed or escape and the operation itself is
-   not observable. Preserve required initialization, bound evaluation, cleanup,
-   allocation-failure, overflow, and stack/heap-collision behavior; separate
-   side-effectful evaluation from removable storage setup where necessary. Add
-   regression tests for unused locals, arrays, VLAs, temporaries, side-effectful
-   bounds/initializers, and binary-layout changes.
-4. [x] Identify natural loops and initial induction variables/proven constant
-   trip counts, and use them for bounded evaluation and restricted full
-   unrolling. General CFG coverage and stronger induction/pointer facts remain
-   in items 1 and the benchmark priorities above.
-5. [x] Recognize matching unsigned quotient/remainder expressions with identical
-   operands and lower them to a paired runtime call across pure instructions and
-   stores proven not to alias those operands. Signed pairing and a native
-   two-result IR/ABI form remain follow-up work.
-6. [ ] Extend the implemented dominator-based value numbering beyond expensive
-   arithmetic, using pressure-aware profitability for cheap/address expressions
-   and conservative alias invalidation for loads.
-7. [ ] Extend the existing block liveness/interference allocator with
-   register/stack-slot reuse, loop-depth spill costs, and broader caller-saved
-   allocation as specified in the next-branch report.
-8. [ ] Add the small post-allocation peephole pass and iterate it with branch/call
-   relaxation. It should only remove artifacts requiring physical-register knowledge.
+1. [ ] Extend the existing CFG-aware loop transformations to arbitrary
+   data-dependent exits and live-out reconstruction. Header-controlled bounded
+   loops already support internal CFG arms and proven exit paths.
+2. [ ] Extend bounded evaluation with private local memory. Keep the current
+   shared instruction budget for nested calls and bound evaluator memory.
+3. [ ] Extend dead-storage and allocation elimination to general local objects
+   and provably unobservable dynamic allocations. Preserve bound evaluation,
+   cleanup and observable allocation failures.
+4. [x] Use natural loops, induction variables and proven trip counts for
+   bounded evaluation and eligible full and partial unrolling.
+5. [x] Pair unsigned quotient and remainder across pure instructions and
+   stores proven disjoint. Signed pairing remains open.
+6. [x] Reuse dominated expressions and share profitable affine addresses.
+   Broader cheap expressions and memory-versioned global value numbering remain open.
+7. [x] Color the interference graph with loop-weighted costs, reusable spill
+   slots and caller-saved homes.
+8. [ ] Coordinate post-allocation peepholes with branch and call relaxation.
+   Local register-value tracking and spill reload reuse are implemented.
+
 9. [ ] Add non-tail recursive fallthrough-call layout for a recursive function
    with exactly one external direct caller. Split the caller around that site,
    pre-push its known continuation, place the recursive function next, and let
@@ -378,10 +358,8 @@ Remaining work, in dependency and payoff order:
   code branch sites are candidates too. Patch sites must retain fixed width;
   account for the relocation table, patching code, startup time, program reentry,
   and writable-code assumptions.
-- [ ] Consider specialization, multi-site inlining, and loop unrolling only behind
-  an explicit speed/size policy because they can grow the image.
-- [ ] Treat self-hosting as a separate language/runtime roadmap. Structs, an arena,
-  and bootstrap stages are useful project goals, but they are not optimizer passes.
+- [x] Price growth from specialization, multi-site inlining and unrolling under the shared size policy.
+The project roadmap tracks self-hosting and language coverage separately.
 
 ## 1. Control-flow graph
 
@@ -455,16 +433,11 @@ Remaining work, in dependency and payoff order:
 - [x] Keep up to four frequently used values in `r8`-`r11` across branches and loops.
 - [x] Preserve allocated values across nested calls.
 - [x] Save and restore only the callee-saved registers selected by each function.
-- [ ] Retain SSA value identity through register allocation instead of lowering
-  back to a move-heavy physical-register convention first.
-- [x] Compute block-level liveness.
-- [ ] Allocate SSA values with a real linear-scan or interference-based allocator,
-  selecting physical registers from operation and ABI constraints rather than
-  funneling ordinary arithmetic through `r1` and `r2`.
-- [x] Build live intervals or an interference graph.
-- [x] Reuse registers for non-overlapping values.
-- [ ] Insert spills and reloads from allocator decisions, then resolve phi values
-  and edge copies with parallel-copy lowering.
+- [x] Compute block liveness, build interference and color registers for virtual values.
+- [x] Reuse registers and spill slots for non-overlapping values and lower phi
+  edges with parallel copies.
+- [ ] Allocate while SSA phi edges are still explicit. The current backend
+  colors virtual values after SSA destruction and can coalesce its edge copies.
 - [x] Use spill costs based on loop depth and use frequency.
 - [x] Prefer caller-saved registers for values that do not cross calls.
 - [x] Prefer `r3`-`r6` for selected values whose live ranges do not cross calls.
@@ -475,7 +448,7 @@ Remaining work, in dependency and payoff order:
 
 - [x] Reuse repeated arithmetic and address calculations.
 - [x] Add local value numbering within basic blocks.
-- [ ] Add global value numbering after SSA construction.
+- [ ] Extend dominator-based value numbering to more cheap expressions and memory versions.
 - [x] Reuse loads only when conservative alias analysis proves it safe.
 - [x] Invalidate memory expressions across stores, calls, and device intrinsics.
 
@@ -633,17 +606,16 @@ memory behavior.
 - [x] Relax forward calls to immediate form after final layout.
 - [x] Lower the branch direction and fallthrough already selected by IR without
   repeating that optimization in the backend.
-- [ ] Coalesce redundant register moves.
-- [ ] Eliminate redundant reloads after register allocation.
+- [x] Coalesce compatible copy webs and skip repeated copies of known register values.
+- [x] Reuse available compiler-owned spill loads in straight-line code.
 - [ ] Remove identity moves such as `mov r1, r1` when flags and observable state
   are unchanged.
 - [ ] Fold adjacent backend-generated moves and address materializations when the
   shorter sequence has identical flag behavior.
-- [ ] Remove redundant spill/reload pairs using physical-register and memory
-  alias information.
+- [ ] Extend spill and reload elimination across CFG joins with conservative alias and register facts.
 - [ ] Iterate peephole cleanup and branch/call relaxation together. Branch/call
-  sizes and label addresses already relax to a fixed point; the machine peephole
-  pass is still missing.
+  sizes and label addresses already relax to a fixed point. Integrating local
+  physical-register cleanup into that fixed point remains open.
 
 ## Runtime library and dynamic memory
 
