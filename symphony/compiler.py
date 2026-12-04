@@ -50,6 +50,7 @@ from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import MemoryLocations, summarize_effects
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
+from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
 from .middle.ssa.inline import (
     hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
     select_hot_constant_argument_helper,
@@ -287,7 +288,7 @@ class Compiler:
 
         def emit_helpers(snapshot, names, post_loops):
             trial = deepcopy(snapshot)
-            inline_selected_functions(trial, set(names))
+            inline_growth_choices(trial, names)
             if not _apply_loop_plans(trial, post_loops):
                 return None
             inline_single_call_functions(trial)
@@ -349,7 +350,7 @@ class Compiler:
                     continue
                 names = [*selected_helpers, name]
                 trial = deepcopy(snapshot)
-                inline_selected_functions(trial, set(names))
+                inline_growth_choices(trial, names)
                 if not _apply_loop_plans(trial, post_inline_loops):
                     continue
                 # The original unroller excludes calls. A newly call-free loop
@@ -542,6 +543,8 @@ class Compiler:
         offers = [helper] if helper else []
         if optimization_enabled("hot_predicate_inlining") or optimization_enabled("hot_memory_leaf_inlining"):
             offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
+        if optimization_enabled("guard_partial_inlining"):
+            offers.extend(guard_inline_candidates(ir))
         specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)

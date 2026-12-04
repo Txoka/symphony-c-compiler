@@ -39,6 +39,8 @@ OPTIMIZATIONS = {
     "max_growth_percent": 10.0,
     # Priority for transformations sharing the linked growth budget.
     "growth_order": "benefit-per-byte",
+    # Price partial inlining of cheap parameter guards in the shared budget.
+    "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.
     "min_savings_per_byte": 0.1,
 
