@@ -1,6 +1,7 @@
 """Symbolic Symphony-family assembly, relocation, and layout relaxation."""
 
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass, replace
 
 from ...middle.model import CompileError
@@ -33,6 +34,13 @@ class Fixup:
     literal_symbol: str | None = None
 
 
+    def materialized_word(self):
+        """Canonical (symbol, addend) or (None, value) for the long operand."""
+        if self.kind == "constant_load":
+            return (self.literal_symbol, 0) if self.literal_symbol is not None else (None, self.literal)
+        return self.label, self.addend
+
+
 class Assembler:
     def __init__(self, target):
         self.target = target
@@ -43,6 +51,7 @@ class Assembler:
         self.control_targets = {}
         self.link_targets = {}
         self.measurement_offsets = []
+        self.text_start = 0
 
     def emit(self, data):
         data = bytes(data)
@@ -328,48 +337,95 @@ class Assembler:
         for index in short_links:
             sizes[index] -= link_saving
 
-        # Grow out-of-range forms from the shortest layout. The text and
-        # aligned static addresses can only move upward as forms grow.
-        while True:
-            shrink = [0]
-            for fixup, size in zip(self.fixups, sizes):
-                shrink.append(shrink[-1] + fixup.size - size)
-            labels = {
-                name: offset - shrink[bisect_left(offsets, offset)]
-                for name, offset in self.labels.items()
-            }
-            if data_symbols is not None:
-                labels.update(data_symbols(len(self.code) - shrink[-1]))
+        def word_key(fixup):
+            if fixup.kind == "address" and not enabled("symbolic_address_relaxation"):
+                return None
+            return fixup.materialized_word()
 
-            changed = False
-            for index, fixup in enumerate(self.fixups):
-                if index in short_links:
-                    resume = load_address + fixup.offset - shrink[index] + sizes[index]
-                    if not 0 <= resume <= 0xFFFF:
-                        short_links.remove(index)
-                        sizes[index] += link_saving
+        def relax(prefix, pool):
+            sizes = initial_sizes.copy()
+            short_links = initial_links.copy()
+            while True:
+                shrink = [0]
+                for fixup, size in zip(self.fixups, sizes):
+                    shrink.append(shrink[-1] + fixup.size - size)
+                labels = {
+                    name: prefix + offset - shrink[bisect_left(offsets, offset)]
+                    for name, offset in self.labels.items()
+                }
+                if data_symbols is not None:
+                    labels.update(data_symbols(prefix + len(self.code) - shrink[-1]))
+
+                changed = False
+                for index, fixup in enumerate(self.fixups):
+                    if index in short_links:
+                        resume = load_address + prefix + fixup.offset - shrink[index] + sizes[index]
+                        if not 0 <= resume <= 0xFFFF:
+                            short_links.remove(index)
+                            sizes[index] += link_saving
+                            changed = True
+                    if fixup.label is None:
+                        continue
+                    if fixup.label not in labels:
+                        raise CompileError(f"undefined symbol: {fixup.label}")
+                    target = load_address + labels[fixup.label] + fixup.addend
+                    long_size = fixup.size - (link_saving if index in short_links else 0)
+                    if pool and word_key(fixup) in pool:
+                        long_size -= 8  # One pool load replaces three immediate instructions.
+                    if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != long_size:
+                        sizes[index] = long_size
                         changed = True
-                if fixup.label is None:
-                    continue
-                if fixup.label not in labels:
-                    raise CompileError(f"undefined symbol: {fixup.label}")
-                target = load_address + labels[fixup.label] + fixup.addend
-                long_size = fixup.size - (link_saving if index in short_links else 0)
-                if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != long_size:
-                    sizes[index] = long_size
-                    changed = True
-            if not changed:
-                break
+                if not changed:
+                    break
+
+            return sizes, short_links, labels, shrink
+
+        initial_sizes, initial_links = sizes, short_links
+        pool = {}
+        prefix = 0
+        sizes, short_links, labels, shrink = relax(0, pool)
+        text_size = len(self.code) - shrink[-1]
+        if (enabled("low_literal_pool") and enabled("wide_constant_pool") and not self.target.pic
+                and load_address < 0x10000 <= load_address + max(labels.values(), default=text_size)):
+            uses = Counter(
+                word_key(fixup) for fixup, size in zip(self.fixups, sizes)
+                if size and fixup.label is not None
+                and not 0 <= load_address + labels[fixup.label] + fixup.addend <= 0xffff
+                and not (self.target.strict_isa and fixup.kind == "branch" and fixup.op != "jmp")
+            )
+            uses.pop(None, None)
+            first = (load_address + 7) & ~3
+            # Leave room for the entry jump to reach the first instruction.
+            capacity = max(0, (0xffff - first) // 4)
+            slots = {word: first + 4 * i for i, (word, _) in enumerate(uses.most_common(capacity))}
+            if slots:
+                header = first - load_address + 4 * len(slots)
+                trial = relax(header, slots)
+                candidate_size = header + len(self.code) - trial[3][-1]
+                legal = all(not (self.target.strict_isa and f.kind == "branch" and f.op != "jmp"
+                                 and size and load_address + trial[2][f.label] > 0xffff)
+                            for f, size in zip(self.fixups, trial[0]))
+                if legal and candidate_size < text_size:
+                    prefix, pool = header, slots
+                    sizes, short_links, labels, shrink = trial
 
         self.measurement_offsets = [
-            offset - shrink[bisect_left(offsets, offset)]
+            prefix + offset - shrink[bisect_left(offsets, offset)]
             for offset in self.measurement_offsets
         ]
         self.control_targets = {
-            offset - shrink[bisect_left(offsets, offset)]: label
+            prefix + offset - shrink[bisect_left(offsets, offset)]: label
             for offset, label in self.control_targets.items()
         }
-        rebuilt = bytearray()
+        rebuilt = bytearray(prefix)
+        self.text_start = prefix
+        if prefix:
+            rebuilt[:4] = isa.jump("jmp", load_address + prefix, True)
+            for (symbol, addend), address in pool.items():
+                value = addend if symbol is None else load_address + labels[symbol] + addend
+                slot = address - load_address
+                rebuilt[slot:slot + 4] = (value & 0xffffffff).to_bytes(4, "big")
+
         cursor = 0
         for index, (fixup, size) in enumerate(zip(self.fixups, sizes)):
             rebuilt.extend(self.code[cursor:fixup.offset])
@@ -382,12 +438,13 @@ class Assembler:
                 target is not None and 0 <= target <= 0xFFFF
                 and size + link_size == short_sizes.get(fixup.kind)
             )
+            slot = pool.get(word_key(fixup)) if pool and target is not None and not 0 <= target <= 0xffff else None
             if size == 0:
                 encoded = b""
             elif fixup.kind == "address":
                 encoded = (
                     isa.mov(fixup.register, target, True) if immediate
-                    else isa.constant(fixup.register, target)
+                    else self._word(fixup.register, target, slot)
                 )
             elif fixup.kind == "constant_load":
                 if immediate:
@@ -396,13 +453,13 @@ class Assembler:
                     value = fixup.literal
                     if fixup.literal_symbol is not None:
                         value = load_address + labels[fixup.literal_symbol]
-                    encoded = isa.constant(fixup.register, value)
+                    encoded = self._word(fixup.register, value, slot)
             elif fixup.kind == "add_symbol":
                 if immediate:
                     encoded = isa.alu("add", fixup.register, fixup.source, target, True)
                 else:
                     encoded = self._padded(
-                        isa.constant(fixup.scratch, target)
+                        self._word(fixup.scratch, target, slot)
                         + isa.alu("add", fixup.register, fixup.source, fixup.scratch)
                     )
             elif fixup.kind == "load":
@@ -411,19 +468,19 @@ class Assembler:
                     encoded = isa.load(fixup.width, register, target, immediate=True)
                 else:
                     encoded = self._padded(
-                        isa.constant(register, target) + isa.load(fixup.width, register, register)
+                        self._word(register, target, slot) + isa.load(fixup.width, register, register)
                     )
             elif fixup.kind == "store":
                 if immediate:
                     encoded = isa.store(fixup.width, target, fixup.register, immediate=True)
                 else:
                     encoded = self._padded(
-                        isa.constant(fixup.scratch, target)
+                        self._word(fixup.scratch, target, slot)
                         + isa.store(fixup.width, fixup.scratch, fixup.register)
                     )
             else:
                 resume = load_address + len(rebuilt) + size if link_size else None
-                encoded = self._encode_control(fixup, target, immediate, resume)
+                encoded = self._encode_control(fixup, target, immediate, resume, slot)
                 if self.target.lowering == "asm" and fixup.label is not None:
                     jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
                     self.control_targets[len(rebuilt) + len(encoded) - jump_width] = fixup.label
@@ -440,7 +497,13 @@ class Assembler:
         self.labels = labels
         self.fixups.clear()
 
-    def _encode_control(self, fixup, target, immediate, resume):
+    @staticmethod
+    def _word(register, value, slot):
+        if slot is not None:
+            return isa.load(4, register, slot, immediate=True)
+        return isa.constant(register, value)
+
+    def _encode_control(self, fixup, target, immediate, resume, slot):
         operand = target if immediate else fixup.register
         if fixup.kind == "branch":
             if self.target.strict_isa and not immediate and fixup.op != "jmp":
@@ -455,7 +518,7 @@ class Assembler:
         else:
             encoded = self._call_bytes(operand, immediate)
         if not immediate and target is not None:
-            encoded = isa.constant(fixup.register, target) + encoded
+            encoded = self._word(fixup.register, target, slot) + encoded
         return self._padded(encoded)
 
     def _padded(self, data):

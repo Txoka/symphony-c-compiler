@@ -330,6 +330,8 @@ OPTIMIZATIONS = {
 
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
+    # Keep wide immediates and relocated operands in reachable low memory.
+    "low_literal_pool": True,
 
     # Load provably far BSS addresses through the reachable literal pool.
     "wide_bss_address_pool": True,
