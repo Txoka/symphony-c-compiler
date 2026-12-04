@@ -1471,14 +1471,12 @@ class EncodingTests(unittest.TestCase):
 
     def test_constant_loop_evaluation_improves_demo_array_sum(self):
         source = (ROOT / "examples" / "demo.c").read_text()
-        old = OPTIMIZATIONS["constant_loop_evaluation"]
-        try:
-            OPTIMIZATIONS["constant_loop_evaluation"] = False
-            runtime_loop = _compile_source(source, target=Target())
-            OPTIMIZATIONS["constant_loop_evaluation"] = True
-            evaluated = _compile_source(source, target=Target())
-        finally:
-            OPTIMIZATIONS["constant_loop_evaluation"] = old
+        runtime_loop, evaluated = (
+            _compile_source(source, target=Target(), optimizations={
+                "constant_loop_evaluation": enabled, "early_trip_unrolling": False,
+            })
+            for enabled in (False, True)
+        )
 
         def execute(result):
             machine = Machine(result.image.binary)
@@ -1560,17 +1558,39 @@ class EncodingTests(unittest.TestCase):
         self.assertLessEqual(len(unrolled.image.binary), len(looped.image.binary))
 
         speed_source = source.replace("i<2", "i<3")
-        try:
-            OPTIMIZATIONS["known_trip_full_unrolling"] = True
-            OPTIMIZATIONS["unroll_no_code_growth"] = True
-            guarded = _compile_source(speed_source, target=Target())
-            OPTIMIZATIONS["unroll_no_code_growth"] = False
-            speed = _compile_source(speed_source, target=Target())
-        finally:
-            OPTIMIZATIONS["known_trip_full_unrolling"] = old_unroll
-            OPTIMIZATIONS["unroll_no_code_growth"] = old_guard
+        guarded, speed = (
+            _compile_source(speed_source, target=Target(), optimizations={
+                "known_trip_full_unrolling": True, "early_trip_unrolling": False,
+                "unroll_no_code_growth": enabled,
+            })
+            for enabled in (True, False)
+        )
         self.assertGreater(len(speed.image.binary), len(guarded.image.binary))
         self.assertLess(execute(speed)[2], execute(guarded)[2])
+
+    def test_early_unrolling_arguments_bound_linked_size(self):
+        source = (
+            "#include <symphony.h>\n"
+            "int main(void){for(int i=0;i<4;i++){"
+            "output(input()+i);output(input()-i);}return 7;}"
+        )
+        opts = {"max_growth_percent": 100}
+        expanded = _compile_source(source, target=Target(), optimizations=opts)
+        default, byte_limit, percent_limit, savings_limit = (
+            _compile_source(source, target=Target(), optimizations=settings)
+            for settings in (
+                {}, {**opts, "max_growth_bytes": 0},
+                {**opts, "max_growth_percent": 0},
+                {**opts, "min_savings_per_byte": 1000},
+            )
+        )
+        for result in (expanded, default, byte_limit, percent_limit, savings_limit):
+            machine = Machine(result.image.binary, inputs=(10,) * 8)
+            self.assertEqual(machine.run(result.image.symbols["_halt"]), 7)
+            self.assertEqual(machine.outputs, [10, 10, 11, 9, 12, 8, 13, 7])
+        self.assertGreater(len(expanded.image.binary), len(default.image.binary))
+        for result in (byte_limit, percent_limit, savings_limit):
+            self.assertEqual(result.image.binary, default.image.binary)
 
     def test_known_trip_unrolling_traces_conditional_loop_body(self):
         source = (

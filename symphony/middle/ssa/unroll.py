@@ -92,7 +92,8 @@ def unroll_one_loop(function, iteration_limit=4, *, header=None):
             predecessor = header_label
             for label in trace:
                 for item in cfg.by_label[label].instructions:
-                    if item.op == "label" or item is cfg.by_label[label].terminator():
+                    if (item.op == "label" or item is cfg.by_label[label].terminator()
+                            or (label == header_label and item.op == "phi")):
                         continue
                     if item.op == "phi":
                         incoming = dict(item.extra).get(predecessor)
@@ -132,7 +133,8 @@ def unroll_one_loop(function, iteration_limit=4, *, header=None):
         predecessor = header_label
         for label in exit_trace:
             for item in cfg.by_label[label].instructions:
-                if item.op == "label" or item is cfg.by_label[label].terminator():
+                if (item.op == "label" or item is cfg.by_label[label].terminator()
+                            or (label == header_label and item.op == "phi")):
                     continue
                 if item.op == "phi":
                     incoming = dict(item.extra).get(predecessor)
@@ -533,8 +535,7 @@ def _iteration_traces(cfg, loop, phis, preheader, definitions, def_block, limit)
                 if len(traces) > limit:
                     return None
                 trace = []
-        else:
-            trace.append(label)
+        trace.append(label)
 
         incoming_values = {}
         for item in block.instructions:
@@ -572,6 +573,8 @@ def _iteration_traces(cfg, loop, phis, preheader, definitions, def_block, limit)
                 values[item.dst] = UNKNOWN if folded is None else folded
             elif item.op == "jump":
                 next_label = cfg.label_blocks.get(item.extra, item.extra)
+                if next_label not in loop.blocks:
+                    return traces, trace, label, next_label
                 predecessor, label = label, next_label
                 transferred = True
                 break
