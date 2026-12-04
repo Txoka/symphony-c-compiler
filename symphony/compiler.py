@@ -38,16 +38,29 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
-from .middle.ssa.fuse_branches import fuse_sign_bit_branches
-from .middle.ssa.induction import merge_equal_inductions
-from .middle.ssa.algebra import simplify_narrow_store_operands
+from .middle.ssa.optimizations import optimization_settings
+from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
+from .middle.ssa.strength import expand_sparse_constant_products
+from .middle.ssa.induction_planner import plan_inductions
+from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
+from .middle.analysis.cfg import build_cfg
+from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
+from .middle.ssa.inline import (
+    hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
+    select_hot_constant_argument_helper,
+    select_repeated_inline_candidates,
+)
+from .middle.ssa.fuse_branches import fuse_sign_bit_branches, materialize_boolean_diamonds
+from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
+from .middle.ssa.algebra import combine_unsigned_carries, fold_signed_load_bias, simplify_narrow_store_operands
 from .middle.ssa.loop_memory import (
     fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
 )
 from .middle.ssa.loop_fill import recognize_local_zero_fills
-from .middle.ssa.value_numbering import share_affine_address_bases
+from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
+from .targets.symphony.config import ImageCapacityError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
 from .middle.ssa.optimizations import enabled as optimization_enabled
 
@@ -189,20 +202,26 @@ class Compilation:
 
 
 class Compiler:
-    def __init__(self, frontend: SourceFrontend, target=None):
+    def __init__(self, frontend: SourceFrontend, target=None, *, optimizations=None):
+        self.optimizations = dict(optimizations or {})
         self.frontend = frontend
         self.target = target or Target()
 
     def compile(self, source: str, filename: str = "<input>") -> Compilation:
-        frontend = self.frontend.lower(source, filename)
-        return self.finish(frontend)
+        with optimization_settings(self.optimizations):
+            return self.finish(self.frontend.lower(source, filename))
 
     def compile_project(self, sources) -> Compilation:
         if not hasattr(self.frontend, "lower_project"):
             raise TypeError("this frontend does not support multiple translation units")
-        return self.finish(self.frontend.lower_project(sources))
+        with optimization_settings(self.optimizations):
+            return self.finish(self.frontend.lower_project(sources))
 
     def finish(self, frontend) -> Compilation:
+        with optimization_settings(self.optimizations):
+            return self._optimize(frontend)
+
+    def _optimize(self, frontend):
         ir = frontend.ir
         for function in ir.functions:
             # Required legalization, not optimization: these intrinsics have
@@ -224,6 +243,58 @@ class Compiler:
             verify(function)
             propagate_global_copies(function)
             verify(function)
+        plans = []
+        if (optimization_enabled("partial_trip_unrolling")
+                or optimization_enabled("early_trip_unrolling")
+                and optimization_enabled("known_trip_full_unrolling")):
+            plans = _early_loop_plans(ir)
+        # The immutable reference is the normal pipeline, including its late
+        # no-growth unroller. Never compound percentage allowances between trials.
+        best, inline_trial, specialization = self._lower(frontend, deepcopy(ir) if plans else ir)
+        baseline_size = len(best.image.binary)
+        growth_limit = _growth_limit(baseline_size)
+        accepted = set()
+        for _, name, header, benefit, partial in plans:
+            trial = deepcopy(ir)
+            selected = accepted | {(name, header, partial)}
+            for function in trial.functions:
+                for block in list(function.blocks):
+                    if (function.name, block.label, False) in selected:
+                        changed = unroll_one_loop(function, header=block.label)
+                    elif (function.name, block.label, True) in selected:
+                        changed = partially_unroll_two(function, block.label)
+                    else:
+                        continue
+                    if changed is not None:
+                        _clean_loop_form(function)
+            try:
+                candidate, inlined, specialized = self._lower(frontend, trial)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                # A larger form can exceed conditional branch reach or RAM.
+                continue
+            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
+                best, inline_trial, specialization, accepted = candidate, inlined, specialized, selected
+        best = _select_inline_trial(best, inline_trial, baseline_size, growth_limit)
+        if specialization is None:
+            return best
+        snapshot, offers = specialization
+        selected = set()
+        for name, benefit in offers:
+            trial = deepcopy(snapshot)
+            inline_selected_functions(trial, selected | {name})
+            inline_single_call_functions(trial)
+            try:
+                candidate, inlined = self._lower_after_inlining(frontend, trial)
+                candidate = _select_inline_trial(candidate, inlined, baseline_size, growth_limit)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                continue
+            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
+                best = candidate
+                selected.add(name)
+        return best
+
+    def _lower(self, frontend, ir):
+        for function in ir.functions:
             reduce_strength(function)
             verify(function)
             hoist_loop_invariants(
@@ -319,7 +390,19 @@ class Compiler:
         # counting those stale edges would incorrectly prevent their sole
         # reachable call site from being inlined.
         remove_unreachable_symbols(ir)
+        helper = (
+            select_hot_constant_argument_helper(ir)
+            if optimization_enabled("hot_constant_argument_inlining") else None
+        )
+        offers = [helper] if helper else []
+        if optimization_enabled("hot_predicate_inlining") or optimization_enabled("hot_memory_leaf_inlining"):
+            offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
+        specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
+        best, inline_trial = self._lower_after_inlining(frontend, ir)
+        return best, inline_trial, specialization
+
+    def _lower_after_inlining(self, frontend, ir):
         for function in ir.functions:
             verify(function)
             identify_direct_calls(function)
@@ -392,6 +475,12 @@ class Compiler:
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
+        if optimization_enabled("descending_pointer_recurrences"):
+            for function in ir.functions:
+                while convert_descending_index_loops(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
         if optimization_enabled("equivalent_induction_merging"):
             for function in ir.functions:
                 if merge_equal_inductions(function):
@@ -413,42 +502,178 @@ class Compiler:
                     propagate_global_copies(function)
                     remove_dead_values(function)
                     verify(function)
+        if optimization_enabled("scale_bounded_inductions"):
+            for function in ir.functions:
+                while scale_bounded_inductions(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("affine_address_value_numbering"):
+            for function in ir.functions:
+                if share_affine_address_expressions(
+                    function, register_budget=optimization_enabled("loop_register_budget"),
+                ):
+                    verify(function)
+        if optimization_enabled("sparse_constant_multiplication"):
+            for function in ir.functions:
+                if expand_sparse_constant_products(function):
+                    _clean_loop_form(function)
         remove_unreachable_symbols(ir)
 
-        candidate = deepcopy(ir)
-        unrolled = False
-        for function in candidate.functions:
-            unrolled |= unroll_known_trip_loops(function)
-        if unrolled:
-            for function in candidate.functions:
-                sparse_conditional_constant_propagation(function)
-                verify(function)
-                propagate_global_copies(function)
-                verify(function)
-                remove_dead_values(function)
-                verify(function)
-                simplify_control_flow(function)
-                verify(function)
-            remove_unreachable_symbols(candidate)
-            ir, image = _select_unrolled_image(ir, candidate, self.target)
-        else:
-            image = _finalize_module(ir, self.target)
-        return Compilation(
-            frontend.parsed,
-            frontend.typed,
-            ir,
-            image,
+        names = (
+            select_repeated_inline_candidates(ir)
+            if optimization_enabled("size_aware_repeated_inlining") else ()
         )
+        alternative = deepcopy(ir) if names else None
+        inline_saving = (
+            repeated_leaf_inline_saving(ir, names)
+            if names and optimization_enabled("growth_aware_repeated_leaf_inlining") else 0
+        )
+        inline_trial = None
+        planned = None
+        if optimization_enabled("loop_induction_planning"):
+            candidate = deepcopy(ir)
+            if sum(plan_inductions(function, _clean_loop_form) for function in candidate.functions):
+                planned = candidate
+        ir, image = _finalize_with_unrolling(ir, self.target)
+        if alternative is not None:
+            inline_selected_functions(alternative, names)
+            _cleanup_specialized_module(alternative)
+            try:
+                alternative, alternative_image = _finalize_with_unrolling(alternative, self.target)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                pass
+            else:
+                if len(alternative_image.binary) <= len(image.binary):
+                    ir, image = alternative, alternative_image
+                elif inline_saving:
+                    inline_trial = (
+                        Compilation(frontend.parsed, frontend.typed, alternative, alternative_image),
+                        inline_saving,
+                    )
+        if planned is not None:
+            try:
+                trial, trial_image = _finalize_with_unrolling(planned, self.target)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                pass
+            else:
+                if len(trial_image.binary) <= len(image.binary):
+                    ir, image = trial, trial_image
+        return Compilation(frontend.parsed, frontend.typed, ir, image), inline_trial
 
 
-def compile_source(source, filename="<input>", target=None):
-    return Compiler(CFrontend(), target).compile(source, filename)
+def compile_source(source, filename="<input>", target=None, *, optimizations=None):
+    return Compiler(CFrontend(), target, optimizations=optimizations).compile(source, filename)
 
 
-def compile_sources(sources, target=None, include_dirs=(), defines=()):
+def compile_sources(sources, target=None, include_dirs=(), defines=(), *, optimizations=None):
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
-    return Compiler(frontend, target).compile_project(sources)
+    return Compiler(frontend, target, optimizations=optimizations).compile_project(sources)
+
+
+def _clean_loop_form(function):
+    sparse_conditional_constant_propagation(function)
+    propagate_global_copies(function)
+    remove_dead_values(function)
+    simplify_control_flow(function)
+    verify(function)
+
+
+def _select_inline_trial(current, inline_trial, baseline_size, limit):
+    if inline_trial is not None:
+        candidate, benefit = inline_trial
+        if _fits_growth_budget(current, candidate, baseline_size, limit, benefit):
+            return candidate
+    return current
+
+
+def _fits_growth_budget(current, candidate, baseline_size, limit, benefit):
+    size = len(candidate.image.binary)
+    growth = max(0, size - len(current.image.binary))
+    return (
+        (limit is None or size - baseline_size <= limit)
+        and candidate.image.binary != current.image.binary
+        and benefit >= growth * optimization_enabled("min_savings_per_byte")
+    )
+
+
+def _growth_limit(baseline_size):
+    byte_limit = optimization_enabled("max_growth_bytes")
+    percent = optimization_enabled("max_growth_percent")
+    limits = []
+    if byte_limit != -1:
+        limits.append(byte_limit)
+    if percent != -1:
+        numerator, denominator = percent.as_integer_ratio()
+        limits.append(baseline_size * numerator // (100 * denominator))
+    return min(limits, default=None)
+
+
+def _early_loop_plans(module):
+    plans = []
+    for function in module.functions:
+        cfg = build_cfg(function)
+        loops = find_natural_loops(build_dominator_tree(cfg))
+        for loop in loops:
+            # Trial only original innermost loops, so nested expansion cannot
+            # multiply the amount of IR constructed before the size check.
+            if any(inner.blocks < loop.blocks for inner in loops):
+                continue
+            # Duplicating calls can change inlining, argument moves and the
+            # set of values live across clobbers. The counted-loop estimate
+            # does not price those changes.
+            if any(
+                item.op in ("call", "direct_call", "tailcall", "direct_tailcall")
+                for label in loop.blocks for item in cfg.by_label[label].instructions
+            ):
+                continue
+            trial = deepcopy(function)
+            trips = None
+            partial = False
+            if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
+                trips = unroll_one_loop(trial, header=loop.header)
+            if trips is None and optimization_enabled("partial_trip_unrolling"):
+                trips = partially_unroll_two(trial, loop.header)
+                partial = True
+            if trips is None or trips < 2:
+                continue
+            _clean_loop_form(trial)
+            # A paired iteration skips a comparison and a branch. Full
+            # expansion can remove the induction update as well.
+            benefit = trips if partial else 3 * trips
+            extra = max(1, len(trial.instructions) - len(function.instructions))
+            plans.append((-benefit / extra, function.name, loop.header, benefit, partial))
+    return sorted(plans)
+
+
+def _cleanup_specialized_module(module, *, unrolled=False):
+    for function in module.functions:
+        sparse_conditional_constant_propagation(function)
+        verify(function)
+        propagate_global_copies(function)
+        verify(function)
+        remove_dead_values(function)
+        verify(function)
+        simplify_control_flow(function)
+        verify(function)
+        if (unrolled and optimization_enabled("post_unroll_private_memory_folding")
+                and optimization_enabled("private_aggregate_field_folding")):
+            across_edges = optimization_enabled("private_aggregate_cfg_folding")
+            while fold_private_aggregate_fields(function, across_edges=across_edges):
+                _clean_loop_form(function)
+    remove_unreachable_symbols(module)
+
+
+def _finalize_with_unrolling(module, target):
+    candidate = deepcopy(module)
+    unrolled = False
+    for function in candidate.functions:
+        unrolled |= unroll_known_trip_loops(function)
+    if unrolled:
+        _cleanup_specialized_module(candidate, unrolled=True)
+        return _select_unrolled_image(module, candidate, target)
+    return module, _finalize_module(module, target)
 
 
 def _select_unrolled_image(baseline, candidate, target):
@@ -457,12 +682,12 @@ def _select_unrolled_image(baseline, candidate, target):
 
     try:
         candidate_image = _finalize_module(candidate, target)
-    except ConditionalBranchRangeError:
-        # Optional unrolling can move an otherwise reachable label beyond U16.
+    except (ConditionalBranchRangeError, ImageCapacityError):
+        # Optional unrolling can exceed conditional branch reach or RAM.
         return baseline, _finalize_module(baseline, target)
     try:
         baseline_image = _finalize_module(baseline, target)
-    except ConditionalBranchRangeError:
+    except (ConditionalBranchRangeError, ImageCapacityError):
         return candidate, candidate_image
     if len(candidate_image.binary) <= len(baseline_image.binary):
         return candidate, candidate_image
@@ -472,6 +697,17 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     for function in module.functions:
+        if optimization_enabled("invariant_affine_choices"):
+            if hoist_invariant_affine_choices(function):
+                _clean_loop_form(function)
+        if optimization_enabled("unsigned_carry_combining"):
+            combine_unsigned_carries(function)
+        if optimization_enabled("materialize_boolean_diamonds"):
+            if materialize_boolean_diamonds(function):
+                propagate_global_copies(function)
+                verify(function)
+        if optimization_enabled("signed_load_bias_folding") and optimization_enabled("unsigned_load_zero_extension"):
+            fold_signed_load_bias(function)
         if optimization_enabled("sign_bit_branch_fusion"):
             fuse_sign_bit_branches(function)
         remove_dead_values(function)

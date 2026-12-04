@@ -149,17 +149,23 @@ def _live_before(item, live_after, rematerialized):
     return live
 
 
-def peak_live_values(function):
-    """Estimate peak simultaneously live non-rematerialized SSA values."""
+def live_pressure_by_block(function):
+    """Estimate peak simultaneously live non-rematerialized values per block."""
     cfg, rematerialized, live_out = _liveness(function)
-    peak = 0
+    peaks = {}
     for block in cfg.blocks:
         live = set(live_out[block.label])
-        peak = max(peak, len(live))
+        peak = len(live)
         for item in reversed(block.instructions):
             live = _live_before(item, live, rematerialized)
             peak = max(peak, len(live))
-    return peak
+        peaks[block.label] = peak
+    return peaks
+
+
+def peak_live_values(function):
+    """Estimate peak simultaneously live non-rematerialized SSA values."""
+    return max(live_pressure_by_block(function).values(), default=0)
 
 
 def live_values_before(function, block_label, target):

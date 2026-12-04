@@ -162,6 +162,22 @@ To run one suite for one ISA, set `SYMPHONY_TEST_ISA` (default `symphony`):
 SYMPHONY_TEST_ISA=dynphony python -m unittest discover -s tests -v
 ```
 
+### Optimization settings
+
+Both `scc` and `dcc` accept repeatable `--opt NAME=VALUE` arguments.
+The [optimization registry](symphony/middle/ssa/optimizations.py) defines the
+defaults and describes the settings. Python callers can pass an
+`optimizations={...}` mapping to `compile_source` or `compile_sources`.
+
+For example, `--opt max_growth_bytes=0` allows only loop and inlining
+alternatives that fit in the original linked size. The default growth limit is 10% of the
+original linked size. Set `max_growth_bytes` to apply a separate byte limit.
+When both limits apply, the smaller one wins. Use `-1` to disable either
+limit independently, or set both to `-1` to remove the growth cap.
+`--opt min_savings_per_byte=0.1` requires one estimated dynamic instruction
+saved per ten extra linked bytes. This estimate guides selection. Emulator
+measurements are separate.
+
 ## Supported language
 
 The complete support matrix, known limitations, and Symphony-family built-ins

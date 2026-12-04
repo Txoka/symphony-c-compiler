@@ -754,6 +754,26 @@ class ExecutionTests(unittest.TestCase):
             0x10100,
         )
 
+    def test_memset_aligned_words_preserve_the_byte_range(self):
+        source = """
+            int main(void) {
+                unsigned char bytes[24];
+                unsigned start = input(), count = input();
+                int value = input();
+                for (unsigned i = 0; i < sizeof(bytes); ++i) bytes[i] = 0x37;
+                if (memset(bytes + start, value, count) != bytes + start) return 1;
+                for (unsigned i = 0; i < sizeof(bytes); ++i) {
+                    unsigned char expected = i >= start && i - start < count
+                                             ? (unsigned char)value : 0x37;
+                    if (bytes[i] != expected) return 2;
+                }
+                return 0;
+            }
+        """
+        for inputs in ((0, 0, 0xBB), (1, 5, 0), (0, 16, 0x1AB),
+                       (1, 8, 0xB8), (2, 19, -1), (3, 21, 0x32)):
+            run(source, 0, inputs=inputs)
+
     def test_counted_local_zero_fill_stays_within_the_array(self):
         source = """
             int main(void) {
@@ -781,6 +801,67 @@ class ExecutionTests(unittest.TestCase):
         """
         for inputs, expected in (((0,), 21), ((1,), 13), ((65535,), 65547)):
             run(source, expected, inputs=inputs)
+
+    def test_private_pointer_field_respects_byte_overwrites_and_joins(self):
+        source = """
+            struct holder { unsigned char *p; };
+            int main(void) {
+                struct holder h;
+                h.p = (unsigned char *)0x1234u;
+                if (input()) ((unsigned char *)&h.p)[3] = 0x78;
+                return (unsigned int)h.p;
+            }
+        """
+        for value, expected in ((0, 0x1234), (1, 0x1278)):
+            run(source, expected, inputs=(value,))
+
+    def test_loop_invariant_offset_choice_preserves_both_arms(self):
+        source = """
+            int main(void) {
+                int wide = input(), count = input();
+                for (int i = 0; i < count; ++i) {
+                    int left, right;
+                    if (wide) {
+                        left = i - 32;
+                        right = i + 32;
+                    } else {
+                        left = i - 1;
+                        right = i + 1;
+                    }
+                    output(left);
+                    output(right);
+                }
+                return count;
+            }
+        """
+        for wide, offset in ((0, 1), (1, 32)):
+            _, machine = run(source, 5, inputs=(wide, 5))
+            self.assertEqual(machine.outputs, [
+                value & 0xFFFFFFFF for i in range(5) for value in (i - offset, i + offset)
+            ])
+
+    def test_partial_unroll_preserves_even_trip_loop_values(self):
+        template = """
+            #include <symphony.h>
+            int main(void) {
+                unsigned int x = input();
+                for (int i = 0; i < COUNT; ++i) {
+                    if (x & 1u) x = 3u * x + 1u;
+                    else x >>= 1;
+                }
+                return x;
+            }
+        """
+        for count in (9, 10):
+            for enabled in (False, True):
+                result = _compile_source(template.replace("COUNT", str(count)), target=Target(),
+                                         optimizations={"partial_trip_unrolling": enabled})
+                for value in (1, 6, 0x7fffffff):
+                    expected = value
+                    for _ in range(count):
+                        expected = (3 * expected + 1) & 0xffffffff if expected & 1 else expected >> 1
+                    machine = Machine(result.image.binary, inputs=(value,))
+                    self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
     def test_stack_passed_arguments(self):
         source = """
@@ -1416,6 +1497,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 5)
         self.assertEqual(machine.outputs, [4])
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_bounded_constant_call_evaluates_tower_before_inlining(self):
         source = (
             "#include <symphony.h>\n"
@@ -1444,6 +1526,7 @@ class EncodingTests(unittest.TestCase):
         self.assertLess(len(folded.image.binary), len(unfolded.image.binary))
         self.assertLess(measurements[1], measurements[0])
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_bounded_constant_call_budget_is_configurable(self):
         source = (
             "#include <symphony.h>\n"
@@ -1469,14 +1552,12 @@ class EncodingTests(unittest.TestCase):
 
     def test_constant_loop_evaluation_improves_demo_array_sum(self):
         source = (ROOT / "examples" / "demo.c").read_text()
-        old = OPTIMIZATIONS["constant_loop_evaluation"]
-        try:
-            OPTIMIZATIONS["constant_loop_evaluation"] = False
-            runtime_loop = _compile_source(source, target=Target())
-            OPTIMIZATIONS["constant_loop_evaluation"] = True
-            evaluated = _compile_source(source, target=Target())
-        finally:
-            OPTIMIZATIONS["constant_loop_evaluation"] = old
+        runtime_loop, evaluated = (
+            _compile_source(source, target=Target(), optimizations={
+                "constant_loop_evaluation": enabled, "early_trip_unrolling": False,
+            })
+            for enabled in (False, True)
+        )
 
         def execute(result):
             machine = Machine(result.image.binary)
@@ -1558,17 +1639,53 @@ class EncodingTests(unittest.TestCase):
         self.assertLessEqual(len(unrolled.image.binary), len(looped.image.binary))
 
         speed_source = source.replace("i<2", "i<3")
-        try:
-            OPTIMIZATIONS["known_trip_full_unrolling"] = True
-            OPTIMIZATIONS["unroll_no_code_growth"] = True
-            guarded = _compile_source(speed_source, target=Target())
-            OPTIMIZATIONS["unroll_no_code_growth"] = False
-            speed = _compile_source(speed_source, target=Target())
-        finally:
-            OPTIMIZATIONS["known_trip_full_unrolling"] = old_unroll
-            OPTIMIZATIONS["unroll_no_code_growth"] = old_guard
+        guarded, speed = (
+            _compile_source(speed_source, target=Target(), optimizations={
+                "known_trip_full_unrolling": True, "early_trip_unrolling": False,
+                "unroll_no_code_growth": enabled,
+            })
+            for enabled in (True, False)
+        )
         self.assertGreater(len(speed.image.binary), len(guarded.image.binary))
         self.assertLess(execute(speed)[2], execute(guarded)[2])
+
+    def test_early_unrolling_arguments_bound_linked_size(self):
+        source = (
+            "#include <symphony.h>\n"
+            "int main(void){for(int i=0;i<4;i++){"
+            "output(input()+i);output(input()-i);}return 7;}"
+        )
+        opts = {"max_growth_percent": 100}
+        expanded = _compile_source(source, target=Target(), optimizations=opts)
+        default, byte_limit, percent_limit, savings_limit = (
+            _compile_source(source, target=Target(), optimizations=settings)
+            for settings in (
+                {}, {**opts, "max_growth_bytes": 0},
+                {**opts, "max_growth_percent": 0},
+                {**opts, "min_savings_per_byte": 1000},
+            )
+        )
+        for settings in (
+            {"max_growth_bytes": -1, "max_growth_percent": -1},
+            {"max_growth_bytes": 64, "max_growth_percent": -1},
+        ):
+            result = _compile_source(source, target=Target(), optimizations=settings)
+            self.assertEqual(result.image.binary, expanded.image.binary)
+        for setting in ("max_growth_bytes", "max_growth_percent"):
+            with self.assertRaisesRegex(ValueError, setting):
+                _compile_source(source, target=Target(), optimizations={setting: -2})
+
+        steps = []
+        tight_ram = _compile_source(source, target=Target(ram_size=64), optimizations=opts)
+        for result in (expanded, default, byte_limit, percent_limit, savings_limit, tight_ram):
+            machine = Machine(result.image.binary, inputs=(10,) * 8)
+            self.assertEqual(machine.run(result.image.symbols["_halt"]), 7)
+            self.assertEqual(machine.outputs, [10, 10, 11, 9, 12, 8, 13, 7])
+            steps.append(machine.steps)
+        self.assertLess(steps[0], steps[1])
+        self.assertGreater(len(expanded.image.binary), len(default.image.binary))
+        for result in (byte_limit, percent_limit, savings_limit, tight_ram):
+            self.assertEqual(result.image.binary, default.image.binary)
 
     def test_known_trip_unrolling_traces_conditional_loop_body(self):
         source = (
@@ -1703,6 +1820,39 @@ class EncodingTests(unittest.TestCase):
                 self.assertEqual(machine.outputs, [int(value != 0)])
                 self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
 
+    def test_unsigned_carry_combining_requires_a_one_bit_input(self):
+        for operator, first, second in (
+            ("+", "x < a", "y < x"),
+            ("-", "a < b", "x < in"),
+        ):
+            for one_bit in (False, True):
+                with self.subTest(operator=operator, one_bit=one_bit):
+                    input_value = "input() != 0" if one_bit else "input()"
+                    source = f"""
+                        int main(void) {{
+                            unsigned a = input(), b = input(), in = {input_value};
+                            unsigned x = a {operator} b;
+                            unsigned y = x {operator} in;
+                            output(y);
+                            unsigned first = {first}, second = {second};
+                            output(first | second);
+                            return 0;
+                        }}
+                    """
+                    for a, b, raw in (
+                        (0xffffffff, 0, 1),
+                        (0x7fffffff, 0x80000000, 0xffffffff),
+                        (0x80000000, 1, 0),
+                        (0, 0xffffffff, 1),
+                    ):
+                        bit = int(raw != 0) if one_bit else raw
+                        total = a + b + bit if operator == "+" else a - b - bit
+                        with patch.dict(OPTIMIZATIONS, unsigned_carry_combining=False):
+                            baseline, _ = run(source, 0, inputs=(a, b, raw))
+                        optimized, machine = run(source, 0, inputs=(a, b, raw))
+                        self.assertEqual(machine.outputs, [total & 0xffffffff, int(not 0 <= total <= 0xffffffff)])
+                        self.assertEqual(optimized.image.binary != baseline.image.binary, one_bit)
+
     def test_unsigned_stride_loop_rotation_preserves_empty_and_nonempty_loops(self):
         source = """
             unsigned data[64];
@@ -1772,6 +1922,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(ABI.frame_pointer, isa.Register.R11)
         self.assertEqual(ABI.pic_base_register, isa.Register.R12)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_r12_is_allocatable_only_without_pic(self):
         # Four values live across g() fill every non-PIC callee-saved home,
         # including r12. Both functions have multiple callers so inlining does
@@ -1862,6 +2013,7 @@ class EncodingTests(unittest.TestCase):
         result = compile_source(source)
         machine = Machine(result.image.binary, 1 << 16)
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 1)
+        self.assertLessEqual(machine.steps, 2)
 
     def test_scalar_locals_fold_to_constant_return(self):
         result = compile_source(
@@ -1876,6 +2028,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 19134)
         self.assertEqual(machine.steps, 1)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_readonly_parameters_stay_in_input_registers(self):
         result = compile_source(
             "int add(int a,int b){return a+b;} int (*keep)(int,int)=add; "
@@ -1999,6 +2152,7 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[index])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), 42)
 
+    @patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False)
     def test_address_taken_parameter_uses_safe_stack_path(self):
         result = compile_source(
             "int f(int a){int *p=&a; *p+=1; return a;} "
@@ -2116,6 +2270,28 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(machine.run(runtime_halt), 42)
         machine.step()
         self.assertEqual(machine.pc, runtime_halt)
+
+    def test_sparse_constant_multiplication_after_inlining(self):
+        source = """
+            #include <symphony.h>
+            unsigned scaled(unsigned x, unsigned scale) { return x * scale; }
+            int main(void) {
+                unsigned x = input();
+                if (input()) return scaled(x, 1066u);
+                return scaled(x, 0xfffffbd6u);
+            }
+        """
+        for enabled in (False, True):
+            result = _compile_source(source, target=Target(), optimizations={
+                "sparse_constant_multiplication": enabled,
+            })
+            if enabled:
+                self.assertNotIn("__dyn_mul", result.image.symbols)
+            for x in (0, 0xffffffff, 0x80000000, 123456789):
+                for positive in (0, 1):
+                    machine = Machine(result.image.binary, inputs=(x, positive))
+                    expected = x * (1066 if positive else -1066) & 0xffffffff
+                    self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
     def test_power_of_two_strength_reduction_prunes_multiply(self):
         result = compile_source(

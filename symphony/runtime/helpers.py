@@ -53,6 +53,7 @@ void *memmove(void *destination, const void *source, unsigned int count) {
 
 void *memset(void *destination, int value, unsigned int count) {
     unsigned char *bytes = destination;
+    __DYN_WIDE_FILL__
     unsigned int index = 0;
     while (index < count) {
         bytes[index] = (unsigned char)value;
@@ -225,7 +226,7 @@ unsigned int __dyn_udivmod_pair(unsigned int a, unsigned int b, unsigned int *re
     return q;
 }
 unsigned int __dyn_udiv(unsigned int a, unsigned int b) { return __dyn_udivmod(a,b,0); }
-unsigned int __dyn_umod(unsigned int a, unsigned int b) { return __dyn_udivmod(a,b,1); }
+unsigned int __dyn_umod(unsigned int a, unsigned int b) { __DYN_UMOD_BODY__ }
 int __dyn_sdiv(int a, int b) {
     unsigned int ua=(unsigned int)a, ub=(unsigned int)b, q;
     if (a<0) ua=0u-ua;
@@ -245,12 +246,50 @@ int __dyn_smod(int a, int b) {
 """
 
 
+_WIDE_FILL = """
+    if (count >= 8) {
+        unsigned int byte = (unsigned char)value;
+        while (((unsigned int)bytes & 3u) != 0u) {
+            *bytes++ = byte;
+            --count;
+        }
+        unsigned int pattern = byte | (byte << 8);
+        pattern |= pattern << 16;
+        while (count >= 4u) {
+            *(unsigned int *)bytes = pattern;
+            bytes += 4;
+            count -= 4;
+        }
+    }
+"""
+
+_REMAINDER_ONLY = """
+    unsigned int base = b;
+    if (!b) return 0;
+    while (b < a && !(b & 0x80000000u)) b <<= 1;
+    // The aligned divisor stays a power-of-two multiple of base. Comparing
+    // with base ends the descent without a separate quotient or bit cursor.
+    while (b > base) {
+        if (a >= b) a -= b;
+        b >>= 1;
+    }
+    return a >= b ? a - b : a;
+"""
+
+
 # With a nonzero initial divisor and a sign-bit guard before each shift,
 # the divisor must stop shifting after at most 31 iterations. The parallel
 # bit cursor starts at 1, so it cannot wrap before that stopping point.
 def helper_source():
     guard = "" if enabled("unsigned_divisor_shift_guard") else "bit &&"
-    return _SOURCE.replace("__DYN_DIVISOR_BIT_CHECK__", guard)
+    remainder = (
+        _REMAINDER_ONLY if enabled("unsigned_remainder_only_runtime")
+        else "return __dyn_udivmod(a,b,1);"
+    )
+    wide_fill = _WIDE_FILL if enabled("aligned_word_memset") else ""
+    return (_SOURCE.replace("__DYN_DIVISOR_BIT_CHECK__", guard)
+            .replace("__DYN_UMOD_BODY__", remainder)
+            .replace("__DYN_WIDE_FILL__", wide_fill))
 
 
 SOURCE = helper_source()

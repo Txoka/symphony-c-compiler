@@ -147,6 +147,7 @@ def forward_available_loads(function):
     }
     keys = {}
     wide_indexed_loads = enabled("forward_indexed_word_loads")
+    local_word_loads = enabled("forward_local_word_loads")
 
     def address_key(value):
         if value in keys:
@@ -184,24 +185,29 @@ def forward_available_loads(function):
         for index, item in enumerate(block.instructions):
             if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
                 available.clear()
-            if item.op != "load" or "volatile" in item.type.qualifiers:
+            if item.op != "load":
+                continue
+            if "volatile" in item.type.qualifiers:
+                if local_word_loads:
+                    available.clear()
                 continue
             address = address_key(item.args[0])
-            # An indexed word reload also repeats address generation, so
-            # restrict word forwarding to addresses with that extra cost.
-            if item.type.size >= 4 and not (
+            indexed = (
                 wide_indexed_loads and address[0] == "+"
                 and any(operand[0] in ("<<", "*") for operand in address[-1])
-            ):
+            )
+            word = item.type.size == 4
+            if item.type.size >= 4 and not (indexed or (word and local_word_loads)):
                 continue
             key = address, item.type
             previous = available.get(key)
-            # For word loads require a join: the saved address work is
-            # then paid on every predecessor, rather than one branch only.
-            if (
-                previous is not None and previous[0] != label
-                and (item.type.size < 4 or len(block.predecessors) > 1)
-            ):
+            if previous is None:
+                forward = False
+            elif previous[0] == label:
+                forward = word and local_word_loads
+            else:
+                forward = item.type.size < 4 or (indexed and len(block.predecessors) > 1)
+            if forward:
                 block.instructions[index] = Instruction(
                     "copy", item.dst, (previous[1],), item.type,
                 )
@@ -289,7 +295,10 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
                 continue
             if item.op == "local_addr" and item.extra in sizes:
                 addresses[value] = item.extra, 0
-            elif item.op == "copy" and item.args[0] in addresses:
+            elif (
+                item.op == "copy" or (item.op == "cast" and item.type.size == 4
+                                      and item.type.kind in ("int", "pointer"))
+            ) and item.args[0] in addresses:
                 addresses[value] = addresses[item.args[0]]
                 derived[value] = item.args[0]
             elif item.op == "binary" and item.extra in ("+", "-") and item.type.size == 4:
@@ -326,6 +335,7 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
     changed = False
     read = set()
     outgoing = {}
+    pointer_outgoing = {}
     if across_edges:
         cfg = build_cfg(function)
         order = build_dominator_tree(cfg).order
@@ -336,13 +346,15 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
         blocks = function.blocks
     for block in blocks:
         known = {}
+        pointers = {}
         if across_edges and block.predecessors and all(p in outgoing for p in block.predecessors):
-            first, *others = (outgoing[p] for p in block.predecessors)
-            for symbol, data in first.items():
-                known[symbol] = {
-                    byte: value for byte, value in data.items()
-                    if all(state.get(symbol, {}).get(byte) == value for state in others)
-                }
+            for state, result in ((outgoing, known), (pointer_outgoing, pointers)):
+                first, *others = (state[p] for p in block.predecessors)
+                for symbol, data in first.items():
+                    result[symbol] = {
+                        offset: value for offset, value in data.items()
+                        if all(other.get(symbol, {}).get(offset) == value for other in others)
+                    }
         for index, item in enumerate(block.instructions):
             if item.op not in ("load", "store", "zero") or item.args[0] not in addresses:
                 continue
@@ -352,9 +364,16 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
             width = item.extra if item.op == "zero" else item.type.size
             data = known.setdefault(symbol, {})
             span = range(offset, offset + width)
+            fields = pointers.setdefault(symbol, {})
+            if item.op in ("store", "zero"):
+                for start in list(fields):
+                    if start < offset + width and offset < start + fields[start][0].size:
+                        del fields[start]
             if item.op == "zero":
                 data.update(dict.fromkeys(span, 0))
             elif item.op == "store":
+                if item.type.kind == "pointer":
+                    fields[offset] = item.type, item.args[1]
                 value = constants.get(item.args[1])
                 if value is None or item.type.kind != "int":
                     for byte in span:
@@ -362,6 +381,11 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
                 else:
                     value &= (1 << (width * 8)) - 1
                     data.update(zip(span, value.to_bytes(width, "big")))
+            elif offset in fields and fields[offset][0] == item.type:
+                block.instructions[index] = Instruction(
+                    "copy", item.dst, (fields[offset][1],), item.type,
+                )
+                changed = True
             elif item.type.kind == "int" and all(byte in data for byte in span):
                 value = int.from_bytes(bytes(data[byte] for byte in span), "big", signed=item.type.signed)
                 block.instructions[index] = Instruction("const", item.dst, (), item.type, value)
@@ -371,6 +395,7 @@ def fold_private_aggregate_fields(function, *, across_edges=False):
                 read.add(symbol)
         if across_edges:
             outgoing[block.label] = known
+            pointer_outgoing[block.label] = pointers
 
     removable = sizes.keys() - unsafe - read
     if removable:

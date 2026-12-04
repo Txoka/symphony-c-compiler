@@ -88,8 +88,16 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
         default="auto",
         help="emulator engine (default: native when installed, otherwise python)",
     )
+    p.add_argument("--opt", action="append", default=[], metavar="NAME=VALUE",
+                   help="override a boolean or numeric optimization registry setting (repeatable)")
     args = p.parse_args(argv)
     try:
+        settings = {}
+        for argument in args.opt:
+            name, separator, value = argument.partition("=")
+            if not separator:
+                raise ValueError("--opt requires NAME=VALUE")
+            settings[name] = value
         target = Target(
             ram_size=args.ram_size,
             persistent_size=args.persistent_size,
@@ -108,6 +116,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             target,
             include_dirs=args.include_dirs,
             defines=args.defines,
+            optimizations=settings,
         )
         if (
             args.run_address is not None

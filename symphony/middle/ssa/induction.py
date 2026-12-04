@@ -77,7 +77,7 @@ def _matching_scaled_addresses(cfg, loop, original, index, base, scale,
                 yield item
 
 
-def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
+def reduce_induction_strength(function, allow_scaled=False, scaled_only=False, *, header_label=None):
     """Turn loop-local ``base + induction_phi`` expressions into recurrences."""
     changed = False
     while True:
@@ -125,6 +125,8 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
 
         rewrite = None
         for loop in loops:
+            if header_label is not None and loop.header != header_label:
+                continue
             header = cfg.by_label[loop.header]
             outside = [p for p in header.predecessors if p not in loop.blocks]
             if len(outside) != 1:
@@ -424,7 +426,7 @@ def reduce_scaled_induction_strength(function):
     return reduce_induction_strength(function, allow_scaled=True, scaled_only=True)
 
 
-def convert_pointer_limit_loops(function):
+def convert_pointer_limit_loops(function, *, header_label=None):
     """Compare a derived pointer recurrence with ``base + bound`` at loop exit."""
     cfg = build_cfg(function)
     if not cfg.blocks:
@@ -454,6 +456,8 @@ def convert_pointer_limit_loops(function):
                 uses.setdefault(value, []).append(item)
 
     for loop in sorted(find_natural_loops(dominators), key=lambda item: len(item.blocks)):
+        if header_label is not None and loop.header != header_label:
+            continue
         header = cfg.by_label[loop.header]
         outside = [value for value in header.predecessors if value not in loop.blocks]
         condition = header.terminator()
@@ -651,3 +655,251 @@ def merge_equal_inductions(function):
             header.instructions[position:position] = copies.values()
             changed = True
     return changed
+
+
+def convert_descending_index_loops(function):
+    """Replace a bounded decrement-to-zero index with affine address cursors."""
+    cfg = build_cfg(function)
+    tree = build_dominator_tree(cfg)
+    definitions = {}
+    uses = {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst] = block.label, item
+            operands = (value for _, value in item.extra) if item.op == "phi" else item.args
+            for value in operands:
+                uses.setdefault(value, []).append(item)
+
+    def defining(value):
+        return definitions.get(value, (None, None))[1]
+
+    def constant(value):
+        item = defining(value)
+        return item.extra if item is not None and item.op == "const" else None
+
+    for loop in find_natural_loops(tree):
+        header = cfg.by_label[loop.header]
+        test = header.terminator()
+        entries = [p for p in header.predecessors if p not in loop.blocks]
+        if (
+            len(entries) != 1 or test is None or test.op != "cbranch_if"
+            or test.extra[0] != "==" or test.type.size != 4
+            or cfg.label_blocks.get(test.extra[1], test.extra[1]) in loop.blocks
+        ):
+            continue
+        index, zero = test.args
+        if constant(zero) != 0:
+            index, zero = zero, index
+        phi = defining(index)
+        if (
+            constant(zero) != 0 or phi is None or phi.op != "phi"
+            or not phi.type.integer or phi.type.size != 4
+            or definitions[index][0] != header.label
+        ):
+            continue
+        entry = entries[0]
+        incoming = dict(phi.extra)
+        count = constant(incoming.get(entry))
+        updates = {incoming.get(latch) for latch, _ in loop.back_edges}
+        if count is None or count <= 0 or len(updates) != 1:
+            continue
+        update = defining(next(iter(updates)))
+        if (
+            update is None or update.op != "binary" or update.extra != "-"
+            or update.args[0] != index or constant(update.args[1]) != 1
+            or definitions[update.dst][0] == header.label
+            or any(item is not update and item is not test for item in uses[index])
+        ):
+            continue
+
+        addresses = {}
+        scales = set()
+        valid = True
+        for consumer in uses.get(update.dst, ()):
+            if consumer is phi:
+                continue
+            index_value = update.dst
+            scale_uses = [consumer]
+            if (
+                consumer.op == "cast" and consumer.type.integer
+                and consumer.type.size == 4
+            ):
+                index_value = consumer.dst
+                scale_uses = uses.get(index_value, ())
+            for scale in scale_uses:
+                if (
+                    scale.op != "binary" or scale.extra != "<<"
+                    or scale.type.size != 4 or scale.args[0] != index_value
+                ):
+                    valid = False
+                    break
+                shift = constant(scale.args[1])
+                if shift is None or not 1 <= shift < 32 or count << shift > 0xffffffff:
+                    valid = False
+                    break
+                scales.add(shift)
+                for address in uses.get(scale.dst, ()):
+                    if address.op != "binary" or address.extra != "+" or address.type.size != 4:
+                        valid = False
+                        break
+                    base = address.args[1] if address.args[0] == scale.dst else address.args[0]
+                    if (
+                        base == scale.dst or base not in definitions
+                        or not tree.dominates(definitions[base][0], entry)
+                    ):
+                        valid = False
+                        break
+                    addresses.setdefault(base, []).append(address)
+        if not valid or len(scales) != 1 or sum(map(len, addresses.values())) < 2:
+            continue
+
+        stride = 1 << scales.pop()
+        offset, step = range(function.values, function.values + 2)
+        function.values += 2
+        setup = [
+            Instruction("const", offset, (), phi.type, count * stride),
+            Instruction("const", step, (), phi.type, stride),
+        ]
+        other_phis = []
+        other_updates = []
+        for position, (base, consumers) in enumerate(addresses.items()):
+            initial = function.values
+            function.values += 1
+            setup.append(Instruction("binary", initial, (base, offset), phi.type, "+"))
+            if position == 0:
+                phi.extra = tuple((label, initial if label == entry else value)
+                                  for label, value in phi.extra)
+                update.args = index, step
+                test.args = index, base
+                next_cursor = update.dst
+            else:
+                cursor, next_cursor = range(function.values, function.values + 2)
+                function.values += 2
+                other_phis.append(Instruction(
+                    "phi", cursor, (), phi.type,
+                    tuple((label, initial if label == entry else next_cursor)
+                          for label, _ in phi.extra),
+                ))
+                other_updates.append(Instruction(
+                    "binary", next_cursor, (cursor, step), phi.type, "-",
+                ))
+            for address in consumers:
+                address.op = "copy"
+                address.args = (next_cursor,)
+                address.extra = None
+
+        _insert_before_terminator(cfg.by_label[entry], setup)
+        header.instructions[header.instructions.index(phi):header.instructions.index(phi)] = other_phis
+        update_block = cfg.by_label[definitions[update.dst][0]]
+        update_position = update_block.instructions.index(update)
+        update_block.instructions[update_position:update_position] = other_updates
+        return True
+    return False
+
+
+def scale_bounded_inductions(function, *, header_label=None):
+    """Use a scaled loop index directly when all data uses need that scale."""
+    cfg = build_cfg(function)
+    tree = build_dominator_tree(cfg)
+    definitions, uses = {}, {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst] = item
+            operands = (v for _, v in item.extra) if item.op == "phi" else item.args
+            for value in operands:
+                uses.setdefault(value, []).append(item)
+
+    def const(value):
+        item = definitions.get(value)
+        return item.extra if item is not None and item.op == "const" else None
+
+    for loop in find_natural_loops(tree):
+        if header_label is not None and loop.header != header_label:
+            continue
+        header = cfg.by_label[loop.header]
+        test = header.terminator()
+        entries = [p for p in header.predecessors if p not in loop.blocks]
+        if (
+            len(entries) != 1 or test is None or test.op != "cbranch_if"
+            or test.extra[0] not in (">", ">=") or test.type.size != 4
+            or not test.type.integer or test.type.signed
+            or cfg.label_blocks.get(test.extra[1], test.extra[1]) in loop.blocks
+        ):
+            continue
+        index, bound = test.args
+        phi = definitions.get(index)
+        limit = const(bound)
+        if (
+            limit is None or limit < 0 or phi is None or phi.op != "phi"
+            or not any(item is phi for item in header.instructions)
+            or phi.type != test.type
+        ):
+            continue
+        entry = entries[0]
+        incoming = dict(phi.extra)
+        initial = const(incoming.get(entry))
+        updates = [definitions.get(incoming.get(latch)) for latch, _ in sorted(loop.back_edges)]
+        if initial is None or initial < 0 or not updates:
+            continue
+        steps = [
+            const(item.args[1])
+            if item is not None and item.op == "binary" and item.extra == "+"
+            and item.args[0] == index and uses.get(item.dst) == [phi]
+            else None
+            for item in updates
+        ]
+        if any(step is None or step <= 0 for step in steps):
+            continue
+
+        shifted = []
+        valid = True
+        for consumer in uses.get(index, ()):
+            if consumer is test or any(consumer is update for update in updates):
+                continue
+            value = index
+            sites = (consumer,)
+            if consumer.op == "cast" and consumer.type.integer and consumer.type.size == 4:
+                value = consumer.dst
+                sites = uses.get(value, ())
+            for item in sites:
+                if (
+                    item.op != "binary" or item.extra != "<<" or item.type.size != 4
+                    or item.args[0] != value or const(item.args[1]) is None
+                ):
+                    valid = False
+                    break
+                shifted.append(item)
+        if not valid or len(shifted) < 2:
+            continue
+        shifts = {const(item.args[1]) for item in shifted}
+        if len(shifts) != 1:
+            continue
+        shift = shifts.pop()
+        # The exit comparison must have the same ordering before and after
+        # scaling. Include the last update, which may overshoot the bound.
+        ceiling = max(initial, limit + max(steps) - (test.extra[0] == ">="))
+        if not 1 <= shift < 32 or ceiling << shift > 0xffffffff:
+            continue
+
+        scaled = {}
+        setup = []
+        for number in (initial, limit, *steps):
+            if number in scaled:
+                continue
+            scaled[number] = function.values
+            function.values += 1
+            setup.append(Instruction("const", scaled[number], (), phi.type, number << shift))
+        _insert_before_terminator(cfg.by_label[entry], setup)
+        phi.extra = tuple((label, scaled[initial] if label == entry else value)
+                          for label, value in phi.extra)
+        test.args = index, scaled[limit]
+        for update, step in zip(updates, steps):
+            update.args = index, scaled[step]
+        for item in shifted:
+            item.op = "copy"
+            item.args = (index,)
+            item.extra = None
+        return True
+    return False

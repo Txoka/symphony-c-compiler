@@ -505,6 +505,173 @@ def _settle(function, candidates, edges, inline_id):
     return inline_id
 
 
+def select_repeated_inline_candidates(module):
+    """Find small private callees whose removed body can offset duplication."""
+    sites, edges = _call_sites(module)
+    observable = _observable_addresses(module)
+    tail_targets = {
+        item.extra for function in module.functions for block in function.blocks
+        for item in block.instructions if item.op == "direct_tailcall"
+    }
+    result = set()
+    for function in module.functions:
+        name = function.name
+        call_list = sites[name]
+        if len(call_list) < 2 or name in observable or name in tail_targets or name == "_start":
+            continue
+        if any(_reaches(edges, name, caller.name) or name == caller.name
+               for caller, _, _ in call_list):
+            continue
+        body = [
+            item for block in function.blocks for item in block.instructions
+            if item.op not in ("label", "param", "return")
+        ]
+        if any(item.op in ("startup", "halt", "direct_call", "direct_tailcall", "call", "tailcall")
+               for item in body):
+            continue
+        # Each clone pays for its body but loses the call and its argument
+        # transfers. Exact linked size, including unrolling, is checked later.
+        call_cost = 2 + len(function.params)
+        if (len(call_list) - 1) * len(body) > len(call_list) * call_cost:
+            continue
+        result.add(name)
+    return result
+
+
+def select_hot_constant_argument_helper(module):
+    """Find a helper whose loop call sites expose distinct scalar constants."""
+    sites, edges = _call_sites(module)
+    observable = _observable_addresses(module)
+    tail_targets = {
+        item.extra for function in module.functions for item in function.instructions
+        if item.op == "direct_tailcall"
+    }
+    callers = {}
+    choices = []
+    for function in module.functions:
+        name = function.name
+        calls = sites[name]
+        if (not 2 <= len(calls) <= 8 or name in observable or name in tail_targets
+                or name == "_start" or len(function.instructions) > 160):
+            continue
+        caller = calls[0][0]
+        if (any(site[0] is not caller for site in calls)
+                or name == caller.name or _reaches(edges, name, caller.name)
+                or _reaches(edges, name, name)):
+            continue
+        if caller.name not in callers:
+            cfg = build_cfg(caller)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            depths = {block.label: sum(block.label in loop.blocks for loop in loops)
+                      for block in cfg.blocks}
+            constants = {item.dst: item.extra for item in caller.instructions if item.op == "const"}
+            callers[caller.name] = depths, constants
+        depths, constants = callers[caller.name]
+        signatures = {
+            tuple((index, constants[arg]) for index, arg in enumerate(item.args) if arg in constants)
+            for _, _, item in calls
+        }
+        if () in signatures or len(signatures) < 2:
+            continue
+        if any(depths[label] == 0 for _, label, _ in calls):
+            continue
+        saving = sum(2 * enabled("loop_depth_weight") ** depths[label] for _, label, _ in calls)
+        choices.append((-saving, len(function.instructions), name))
+    if choices:
+        saving, _, name = min(choices)
+        return name, -saving
+    return None
+
+
+def hot_leaf_inline_candidates(module):
+    """Offer one small predicate and one small memory helper for trial."""
+    sites, _ = _call_sites(module)
+    observable = _observable_addresses(module)
+    tails = {item.extra for fn in module.functions for item in fn.instructions
+             if item.op == "direct_tailcall"}
+    depths = {}
+    choices = {}
+    for fn in module.functions:
+        calls = sites[fn.name]
+        if (not 2 <= len(calls) <= 8 or fn.name in observable or fn.name in tails
+                or fn.name == "_start"):
+            continue
+        body = [item for item in fn.instructions
+                if item.op not in ("label", "param", "return", "const", "local_addr", "global_addr")]
+        if not body or len(body) > 24 or any(
+            item.op not in ("copy", "cast", "unary", "binary", "load", "store",
+                            "phi", "branch_if", "cbranch_if", "jump")
+            or item.op == "binary" and item.extra in ("*", "/", "%")
+            for item in body
+        ):
+            continue
+        if find_natural_loops(build_dominator_tree(build_cfg(fn))):
+            continue
+        memory = any(item.op == "store" for item in body)
+        if memory:
+            if not enabled("hot_memory_leaf_inlining"):
+                continue
+        elif (not enabled("hot_predicate_inlining")
+              or any(item.op == "load" for item in body)
+              or not any(item.op in ("branch_if", "cbranch_if") for item in body)
+              or len({caller.name for caller, _, _ in calls}) != 1):
+            continue
+        heat = []
+        for caller, label, _ in calls:
+            if caller.name not in depths:
+                cfg = build_cfg(caller)
+                loops = find_natural_loops(build_dominator_tree(cfg))
+                depths[caller.name] = {
+                    block.label: sum(block.label in loop.blocks for loop in loops)
+                    for block in cfg.blocks
+                }
+            heat.append(depths[caller.name][label])
+        if max(heat) == 0:
+            continue
+        # The call/return pair and argument moves disappear at each site.
+        # The linked growth test accounts for the code duplication.
+        saving = sum((2 + len(fn.params)) * enabled("loop_depth_weight") ** depth
+                     for depth in heat)
+        rank = (-saving / (len(body) * (len(calls) - 1)), -saving, fn.name)
+        if memory not in choices or rank < choices[memory]:
+            choices[memory] = rank
+    return [(name, -saving) for _, saving, name in sorted(choices.values())]
+
+
+def repeated_leaf_inline_saving(module, names):
+    """Estimate call overhead removed by duplicating tiny straight-line leaves."""
+    for function in module.functions:
+        if function.name not in names:
+            continue
+        if len(function.blocks) != 1:
+            return 0
+        body = [
+            item for item in function.blocks[0].instructions
+            if item.op not in ("label", "param", "return")
+        ]
+        if len(body) > 4 or any(
+            item.op not in ("const", "copy", "cast", "unary", "binary")
+            or (item.op == "binary" and item.extra in ("*", "/", "%"))
+            for item in body
+        ):
+            return 0
+    saving = 0
+    for function in module.functions:
+        calls = {
+            block.label: sum(item.op == "direct_call" and item.extra in names
+                             for item in block.instructions)
+            for block in function.blocks
+        }
+        if any(calls.values()):
+            cfg = build_cfg(function)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            for label, count in calls.items():
+                depth = sum(label in loop.blocks for loop in loops)
+                # The call transfers control in, and the return transfers it out.
+                saving += 2 * count * enabled("loop_depth_weight") ** depth
+    return saving
+
+
 def inline_single_call_functions(module):
     """Inline each candidate into its caller, splicing a true SSA clone
     of the callee's blocks directly into the caller's block list.
@@ -519,8 +686,13 @@ def inline_single_call_functions(module):
     reaches it, exactly the bug that motivated this ordering.
     """
     candidates = _select_candidates(module)
-    if not candidates:
+    return inline_selected_functions(module, candidates)
+
+
+def inline_selected_functions(module, names):
+    if not names:
         return False
+    candidates = {f.name: f for f in module.functions if f.name in names}
 
     _, edges = _call_sites(module)
     settled = set()
