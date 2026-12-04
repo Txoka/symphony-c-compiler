@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from ..ir import BasicBlock, Instruction
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree
+from .optimizations import enabled
 
 
 @dataclass
@@ -58,7 +59,8 @@ def _promotable_slots(function):
             uses.setdefault(value, []).append((instruction, position))
 
     promotable = {}
-    for symbol in function.locals + function.params:
+    parameters = function.params if enabled("writable_parameter_promotion") else []
+    for symbol in function.locals + parameters:
         if symbol.key in existing_params or symbol.type.kind not in ("int", "bool", "pointer"):
             continue
         values = addr_of.get(symbol.key, ())

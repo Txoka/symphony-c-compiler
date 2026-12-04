@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from .compiler import compile_sources
 from .targets.symphony import Target
-from .targets.symphony.config import PRESETS
+from .targets.symphony.config import MAX_ASM_DATA_BITS, ISAS, ISA_ALIASES, LOWERINGS, MEMORY_SAFETY_MODES
 from .middle.model import CompileError
 from .emulator import Machine, native_available, native_run, signed
 
@@ -24,8 +24,8 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     p.add_argument("source", type=Path, nargs="+", help="one or more C source files")
     p.add_argument("-o", "--output", type=Path, help="output path (default: a.bin or a.asm)")
     p.add_argument(
-        "--preset", choices=PRESETS, default="normal",
-        help="normal binary, strict ISA binary, or strict assembly with zeroed BSS",
+        "-l", "--lowering", choices=LOWERINGS, default="bin",
+        help="emit assembly or a flat binary",
     )
     p.add_argument(
         "-I", dest="include_dirs", action="append", type=Path, default=[],
@@ -35,14 +35,22 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
         "-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]",
         help="define a preprocessor macro",
     )
+    p.add_argument(
+        "--asm-data-bits", type=number, default=MAX_ASM_DATA_BITS,
+        help=f"maximum width of packed assembly data directives in bits (default: {MAX_ASM_DATA_BITS})",
+    )
     p.add_argument("--pic", action="store_true")
+    p.add_argument(
+        "--memory-safety", choices=MEMORY_SAFETY_MODES, default="off",
+        help="collision checks: off (default), partial, or full (alias: on)",
+    )
     p.add_argument(
         "--bss",
         choices=("auto", "never", "assume-zeroed"),
         help="place zero static storage in BSS automatically, never, or assume RAM is zeroed",
     )
     p.add_argument(
-        "--target", choices=("dynphony", "symphony"), default=default_target
+        "-t", "--target", choices=(*ISAS, *ISA_ALIASES), default=default_target
     )
     p.add_argument("--load-address", type=number, default=0)
     p.add_argument("--ram-size", type=number, default=16 * 1024 * 1024)
@@ -89,7 +97,9 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             pic=args.pic,
             bss_mode=args.bss,
             isa=args.target,
-            preset=args.preset,
+            lowering=args.lowering,
+            asm_data_bits=args.asm_data_bits,
+            memory_safety="partial" if args.memory_safety == "partial" else args.memory_safety != "off",
         )
         target.validate()
         sources = [(str(path), path.read_text()) for path in args.source]
@@ -130,7 +140,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
                 args.ram_size,
                 address,
                 persistent_size=args.persistent_size,
-                symphony=args.target == "symphony",
+                symphony=bool(target.fixed_instruction_width),
             )
             if args.persistent_load:
                 persistent = args.persistent_load.read_bytes()
@@ -145,7 +155,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
                 if halt_offset is not None
                 else None
             )
-            native_is_available = native_available(args.target == "symphony")
+            native_is_available = native_available(bool(target.fixed_instruction_width))
             if args.engine == "native" and not native_is_available:
                 raise CompileError(
                     "native emulator is unavailable; run 'make native' or use "
@@ -215,7 +225,10 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
                     print(flush=True)
                 if args.persistent_save:
                     args.persistent_save.write_bytes(m.persistent)
-            outcome = "main returned" if halt is not None else "execution stopped"
+            stack_trap = result.image.symbols.get("_stack_overflow")
+            if stack_trap is not None and m.pc == stack_trap + (address if args.pic else 0):
+                raise RuntimeError(f"stack overflow at {m.pc:#x}")
+            outcome = "main returned" if m.pc == halt else "execution stopped"
             print(
                 f"{outcome} {signed(value)} (r1=0x{value:08x}); "
                 f"{m.steps} instructions; {engine} engine"
@@ -233,7 +246,7 @@ def scc(argv=None):
 
 
 def dcc(argv=None):
-    return main(argv, default_target="dynphony", prog="dcc")
+    return main(argv, default_target="comphony-ext", prog="dcc")
 
 
 if __name__ == "__main__":

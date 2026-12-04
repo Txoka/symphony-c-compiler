@@ -17,6 +17,8 @@ class Instruction:
     extra: object = None
 
 
+INVERT_COMPARISON = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}
+
 TERMINATORS = {
     "jump",
     "branch_if",
@@ -229,6 +231,30 @@ class Lowerer:
             "branch_if", (value,), extra=(truthy, target), result=False
         )
 
+    def branch_expr(self, node, target, truthy=True):
+        """Consume a condition as control flow without producing a Boolean value."""
+        from .ssa.optimizations import enabled
+
+        if not enabled("short_circuit_branch_lowering"):
+            self.branch(self.expr(node), target, truthy)
+        elif node.op == "bool_cast":
+            self.branch_expr(node.children[0], target, truthy)
+        elif node.op == "unary" and node.value == "!":
+            self.branch_expr(node.children[0], target, not truthy)
+        elif node.op == "binary" and node.value in ("&&", "||"):
+            left, right = node.children
+            short_value = node.value == "||"
+            if truthy == short_value:
+                self.branch_expr(left, target, truthy)
+                self.branch_expr(right, target, truthy)
+            else:
+                skip = self.label()
+                self.branch_expr(left, skip, short_value)
+                self.branch_expr(right, target, truthy)
+                self.mark(skip)
+        else:
+            self.branch(self.expr(node), target, truthy)
+
     def const(self, value, t=INT):
         return self.emit("const", type_=t, extra=value)
 
@@ -347,10 +373,9 @@ class Lowerer:
             if n.value in ("&&", "||"):
                 result = self.value()
                 rhs, short, end = self.label(), self.label(), self.label()
-                a = self.expr(n.children[0])
                 # The short-circuit block is laid out next. Jump only when the
                 # right operand must be evaluated.
-                self.branch(a, rhs, n.value == "&&")
+                self.branch_expr(n.children[0], rhs, n.value == "&&")
                 self.mark(short)
                 v = self.const(int(n.value == "||"))
                 self.raw.append(Instruction("copy", result, (v,), INT))
@@ -479,7 +504,7 @@ class Lowerer:
         if op == "select":
             result = self.value()
             yes, no, end = self.label(), self.label(), self.label()
-            self.branch(self.expr(n.children[0]), no, False)
+            self.branch_expr(n.children[0], no, False)
             self.mark(yes)
             a = self.expr(n.children[1])
             self.raw.append(Instruction("copy", result, (a,), n.type))
@@ -562,7 +587,7 @@ class Lowerer:
             )
         elif op == "if":
             yes, no, end = self.label(), self.label(), self.label()
-            self.branch(self.expr(n.children[0]), no, False)
+            self.branch_expr(n.children[0], no, False)
             self.mark(yes)
             self.statement(n.children[1])
             self.jump(end)
@@ -628,12 +653,12 @@ class Lowerer:
                 stmt = n.children[3]
             else:
                 cond, stmt = n.children
-            self.loops.append((end, step, len(self.scopes) - (1 if loop_marker is not None else 0)))
+            self.loops.append((end, step, len(self.scopes)))
             self.breaks.append((end, len(self.scopes) - (1 if loop_marker is not None else 0)))
             if op == "do":
                 self.jump(body)
             self.mark(test)
-            self.branch(self.expr(cond), end, False)
+            self.branch_expr(cond, end, False)
             self.mark(body)
             self.statement(stmt)
             self.mark(step)
@@ -656,7 +681,7 @@ class Lowerer:
             self.jump(end)
         elif op == "continue":
             _, step, scope_start = self.loops[-1]
-            for marker in reversed(self.scopes[scope_start + 1 :]):
+            for marker in reversed(self.scopes[scope_start:]):
                 if marker is not None:
                     self.emit("stack_restore", (marker,), result=False)
             self.jump(step)

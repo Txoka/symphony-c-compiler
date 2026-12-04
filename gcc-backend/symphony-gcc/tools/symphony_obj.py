@@ -36,6 +36,7 @@ class Reloc:
     # "jump_u16": rewrite a 2-byte U16 immediate field (jmp/link_call's
     #   final jmp sub-instruction) -- target must fit 0..65535 or the
     #   linker raises (see symphony_ld.py).
+    # "abs16": rewrite an instruction immediate with a U16 symbol address.
     # "abs32_la": rewrite a full isa.constant() 3-sub-instruction (12-byte)
     #   sequence in place with the resolved 32-bit address.
     # "data4"/"data2"/"data1": a plain big-endian data-section literal

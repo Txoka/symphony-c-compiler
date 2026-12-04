@@ -1,6 +1,10 @@
-"""Symbolic Symphony-family assembly, relocation, and final control relaxation."""
+"""Symbolic Symphony-family assembly, relocation, and layout relaxation."""
+
+from bisect import bisect_left
+from dataclasses import dataclass, replace
 
 from ...middle.model import CompileError
+from ...middle.ssa.optimizations import enabled
 from . import isa
 from .abi import ABI
 
@@ -9,14 +13,27 @@ class ConditionalBranchRangeError(CompileError):
     """A strict conditional branch cannot reach its absolute target."""
 
 
+@dataclass(frozen=True)
+class Fixup:
+    offset: int
+    kind: str
+    label: str | None
+    register: int
+    size: int
+    op: str | None = None
+    addend: int = 0
+    width: int = 0
+    scratch: int = 0
+
+
 class Assembler:
     def __init__(self, target):
         self.target = target
         self.code = bytearray()
         self.labels = {}
         self.fixups = []
-        self.control_fixups = []
         self.control_targets = {}
+        self.link_targets = {}
 
     def emit(self, data):
         data = bytes(data)
@@ -26,7 +43,7 @@ class Assembler:
         position = 0
         while position < len(data):
             opcode = data[position]
-            if opcode in (0, 8):
+            if opcode in (0, isa.HALT_OPCODE):
                 size = 1
             elif opcode in (1, 3, 5, 6, 7):
                 size = 2
@@ -54,7 +71,10 @@ class Assembler:
         )
 
     def call_register(self, register):
-        self.emit(self._call_bytes(register))
+        code = self._padded(self._call_bytes(register))
+        if not self.target.pic and enabled("fixed_return_addresses"):
+            self.fixups.append(Fixup(len(self.code), "call_register", None, register, len(code)))
+        self.emit_data(code)
 
     def label(self, name):
         if name in self.labels:
@@ -62,10 +82,29 @@ class Assembler:
         self.labels[name] = len(self.code)
 
     def address(self, register, label, addend=0):
-        self.fixups.append((len(self.code), register, label, addend))
+        self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
         self.emit(isa.constant(register, 0))
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
+
+    def load_symbol(self, width, register, label):
+        """Load a fixed-address object with a relaxable absolute operand."""
+        assert not self.target.pic
+        placeholder = self._padded(isa.constant(register, 0) + isa.load(width, register, register))
+        self.fixups.append(Fixup(
+            len(self.code), "load", label, register, len(placeholder), width=width,
+        ))
+        self.emit_data(placeholder)
+
+    def store_symbol(self, width, register, label, scratch):
+        """Store to a fixed-address object with a relaxable absolute operand."""
+        assert not self.target.pic
+        placeholder = self._padded(isa.constant(scratch, 0) + isa.store(width, scratch, register))
+        self.fixups.append(Fixup(
+            len(self.code), "store", label, register, len(placeholder),
+            width=width, scratch=scratch,
+        ))
+        self.emit_data(placeholder)
 
     def branch(self, op, label, scratch=None):
         scratch = ABI.scratch_register if scratch is None else scratch
@@ -76,20 +115,19 @@ class Assembler:
             else:
                 placeholder = isa.constant(scratch, 0) + isa.jump("jmp", scratch)
                 old_size = 16 if self.target.fixed_instruction_width else len(placeholder)
-            self.control_fixups.append(
-                (len(self.code), "branch", op, label, old_size, scratch)
-            )
+            self.fixups.append(Fixup(len(self.code), "branch", label, scratch, old_size, op))
             self.emit(placeholder)
             return
         self.address(scratch, label)
+        if self.target.lowering == "asm":
+            self.control_targets[len(self.code)] = label
         self.emit(isa.jump(op, scratch))
 
     def call(self, label):
         if not self.target.pic:
             old_size = 24 if self.target.fixed_instruction_width else 21
-            self.control_fixups.append(
-                (len(self.code), "call", None, label, old_size,
-                 ABI.call_target_register)
+            self.fixups.append(
+                Fixup(len(self.code), "call", label, ABI.call_target_register, old_size)
             )
             self.emit(
                 isa.constant(ABI.call_target_register, 0)
@@ -99,71 +137,211 @@ class Assembler:
         self.address(ABI.call_target_register, label)
         self.call_register(ABI.call_target_register)
 
-    def relax_controls(self):
-        """Shrink symbolic fixed-address branches/calls after final layout."""
-        if not self.control_fixups:
-            return
-        short_sizes = {"branch": 4, "call": 12 if self.target.fixed_instruction_width else 10}
-        # In strict mode, start with the smallest possible layout so a label
-        # only fails the U16 check if it remains out of range after layout.
-        choices = {
-            offset: short_sizes[kind] if self.target.strict_isa else old_size
-            for offset, kind, _, _, old_size, _ in self.control_fixups
+    def _thread_branches(self, removed):
+        """Bypass targets whose first instruction is an unconditional jump."""
+        jumps = {
+            fixup.offset: fixup for fixup in self.fixups
+            if fixup.kind == "branch" and fixup.op == "jmp" and fixup.offset not in removed
         }
+        for index, fixup in enumerate(self.fixups):
+            if fixup.kind != "branch" or fixup.offset in removed:
+                continue
+            label = fixup.label
+            target = self.labels.get(label)
+            visited = {fixup.offset}
+            while target in jumps and target not in visited:
+                visited.add(target)
+                label = jumps[target].label
+                target = self.labels.get(label)
+            # Keep cycles intact. Only retarget when the branch is guaranteed
+            # to fit in the short form, even before layout shrinks the image.
+            if (
+                target is not None and target not in visited and target not in removed
+                and self.target.load_address + target <= 0xFFFF
+                and label != fixup.label
+            ):
+                self.fixups[index] = replace(fixup, label=label)
 
-        def translated(position):
-            return position - sum(
-                old_size - choices[offset]
-                for offset, _, _, _, old_size, _ in self.control_fixups
-                if offset < position
-            )
+    def _fold_branch_pairs(self):
+        """Invert a conditional skip over an otherwise unreachable jump."""
+        inverse = {
+            "je": "jne", "jne": "je", "jb": "jae", "jae": "jb",
+            "jbe": "ja", "ja": "jbe", "jl": "jge", "jge": "jl",
+            "jle": "jg", "jg": "jle",
+        }
+        entries = set(self.labels.values())
+        removed = set()
+        for index in range(len(self.fixups) - 1):
+            branch, jump = self.fixups[index:index + 2]
+            if (
+                branch.kind != "branch" or branch.op not in inverse
+                or jump.kind != "branch" or jump.op != "jmp"
+                or branch.offset + branch.size != jump.offset
+                or jump.offset in entries
+                or self.labels.get(branch.label) != jump.offset + jump.size
+            ):
+                continue
+            target = self.labels.get(jump.label)
+            if target is None or target == branch.offset or self.target.load_address + target > 0xFFFF:
+                continue
+            self.fixups[index] = replace(branch, op=inverse[branch.op], label=jump.label)
+            removed.add(jump.offset)
+        return removed
 
+    def finish(self, data_symbols=None):
+        """Resolve code and static addresses together with the final text size."""
+        load_address = 0 if self.target.pic else self.target.load_address
+        short_sizes = {
+            "address": 4,
+            "load": 4,
+            "store": 4,
+            "branch": 4,
+            "call": 12 if self.target.fixed_instruction_width else 10,
+        }
+        offsets = [fixup.offset for fixup in self.fixups]
+        link_saving = 4 if self.target.fixed_instruction_width else 2
+        call_indices = {
+            index for index, fixup in enumerate(self.fixups)
+            if fixup.kind in ("call", "call_register")
+        }
+        short_links = (
+            call_indices.copy()
+            if not self.target.pic and enabled("fixed_return_addresses") else set()
+        )
+        # Keep a back-edge landing pad distinct from its successor. The
+        # emulator treats a branch to its own address as a halt.
+        backedge_entries = {
+            self.labels[fixup.label] for fixup in self.fixups
+            if fixup.kind == "branch" and fixup.label in self.labels
+            and self.labels[fixup.label] < fixup.offset
+        }
+        fallthrough = set()
+        if enabled("branch_fallthrough"):
+            fallthrough = self._fold_branch_pairs() | {
+                fixup.offset for fixup in self.fixups
+                if fixup.kind == "branch" and fixup.offset not in backedge_entries
+                and self.labels.get(fixup.label) == fixup.offset + fixup.size
+            }
+        if enabled("branch_threading"):
+            self._thread_branches(fallthrough)
+        sizes = [
+            0 if fixup.offset in fallthrough else
+            fixup.size if self.target.pic or (
+                fixup.kind == "address" and not enabled("symbolic_address_relaxation")
+            ) or fixup.kind == "call_register" else short_sizes[fixup.kind]
+            for fixup in self.fixups
+        ]
+
+        for index in short_links:
+            sizes[index] -= link_saving
+
+        # Grow out-of-range forms from the shortest layout. The text and
+        # aligned static addresses can only move upward as forms grow.
         while True:
+            shrink = [0]
+            for fixup, size in zip(self.fixups, sizes):
+                shrink.append(shrink[-1] + fixup.size - size)
+            labels = {
+                name: offset - shrink[bisect_left(offsets, offset)]
+                for name, offset in self.labels.items()
+            }
+            if data_symbols is not None:
+                labels.update(data_symbols(len(self.code) - shrink[-1]))
+
             changed = False
-            for offset, kind, _, label, old_size, _ in self.control_fixups:
-                if label not in self.labels:
-                    raise CompileError(f"undefined symbol: {label}")
-                target = self.target.load_address + translated(self.labels[label])
-                size = short_sizes[kind] if target <= 0xFFFF else old_size
-                if choices[offset] != size:
-                    choices[offset] = size
+            for index, fixup in enumerate(self.fixups):
+                if index in short_links:
+                    resume = load_address + fixup.offset - shrink[index] + sizes[index]
+                    if not 0 <= resume <= 0xFFFF:
+                        short_links.remove(index)
+                        sizes[index] += link_saving
+                        changed = True
+                if fixup.label is None:
+                    continue
+                if fixup.label not in labels:
+                    raise CompileError(f"undefined symbol: {fixup.label}")
+                target = load_address + labels[fixup.label] + fixup.addend
+                long_size = fixup.size - (link_saving if index in short_links else 0)
+                if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != long_size:
+                    sizes[index] = long_size
                     changed = True
             if not changed:
                 break
 
-        original = bytes(self.code)
+        self.control_targets = {
+            offset - shrink[bisect_left(offsets, offset)]: label
+            for offset, label in self.control_targets.items()
+        }
         rebuilt = bytearray()
         cursor = 0
-        for offset, kind, op, label, old_size, scratch in sorted(self.control_fixups):
-            rebuilt.extend(original[cursor:offset])
-            target = self.target.load_address + translated(self.labels[label])
-            immediate = target <= 0xFFFF
-            if kind == "branch":
-                if self.target.strict_isa and not immediate and op != "jmp":
-                    raise ConditionalBranchRangeError(
-                        f"{op} target {label} at {target:#x} exceeds the strict U16 range"
+        for index, (fixup, size) in enumerate(zip(self.fixups, sizes)):
+            rebuilt.extend(self.code[cursor:fixup.offset])
+            target = (
+                load_address + labels[fixup.label] + fixup.addend
+                if fixup.label is not None else None
+            )
+            link_size = link_saving if index in short_links else 0
+            immediate = (
+                target is not None and 0 <= target <= 0xFFFF
+                and size + link_size == short_sizes.get(fixup.kind)
+            )
+            if size == 0:
+                encoded = b""
+            elif fixup.kind == "address":
+                encoded = (
+                    isa.mov(fixup.register, target, True) if immediate
+                    else isa.constant(fixup.register, target)
+                )
+            elif fixup.kind == "load":
+                register = fixup.register
+                if immediate:
+                    encoded = isa.load(fixup.width, register, target, immediate=True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(register, target) + isa.load(fixup.width, register, register)
                     )
-                selected = isa.jump(op, target if immediate else scratch, immediate)
+            elif fixup.kind == "store":
+                if immediate:
+                    encoded = isa.store(fixup.width, target, fixup.register, immediate=True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(fixup.scratch, target)
+                        + isa.store(fixup.width, fixup.scratch, fixup.register)
+                    )
             else:
-                selected = self._call_bytes(target if immediate else scratch, immediate)
-            if not immediate:
-                selected = isa.constant(scratch, target) + selected
-            encoded = self._padded(selected)
-            if self.target.preset == "assembly":
-                jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
-                self.control_targets[len(rebuilt) + len(encoded) - jump_width] = label
+                resume = load_address + len(rebuilt) + size if link_size else None
+                encoded = self._encode_control(fixup, target, immediate, resume)
+                if self.target.lowering == "asm" and fixup.label is not None:
+                    jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
+                    self.control_targets[len(rebuilt) + len(encoded) - jump_width] = fixup.label
+                if self.target.lowering == "asm" and resume is not None:
+                    label = f"@return.{index}"
+                    labels[label] = resume - load_address
+                    jump_width = 4 if immediate or self.target.fixed_instruction_width else 3
+                    self.link_targets[len(rebuilt) + size - jump_width - 4] = label
+            assert len(encoded) == size
             rebuilt.extend(encoded)
-            cursor = offset + old_size
-        rebuilt.extend(original[cursor:])
+            cursor = fixup.offset + fixup.size
+        rebuilt.extend(self.code[cursor:])
         self.code = rebuilt
-        self.labels = {
-            label: translated(offset) for label, offset in self.labels.items()
-        }
-        self.fixups = [
-            (translated(offset), register, label, addend)
-            for offset, register, label, addend in self.fixups
-        ]
-        self.control_fixups.clear()
+        self.labels = labels
+        self.fixups.clear()
+
+    def _encode_control(self, fixup, target, immediate, resume):
+        operand = target if immediate else fixup.register
+        if fixup.kind == "branch":
+            if self.target.strict_isa and not immediate and fixup.op != "jmp":
+                raise ConditionalBranchRangeError(
+                    f"{fixup.op} target {fixup.label} at {target:#x} exceeds the strict U16 range"
+                )
+            encoded = isa.jump(fixup.op, operand, immediate)
+        elif resume is not None:
+            encoded = isa.mov(ABI.link_register, resume, True) + isa.jump("jmp", operand, immediate)
+        else:
+            encoded = self._call_bytes(operand, immediate)
+        if not immediate and target is not None:
+            encoded = isa.constant(fixup.register, target) + encoded
+        return self._padded(encoded)
 
     def _padded(self, data):
         if not self.target.fixed_instruction_width:
@@ -174,18 +352,5 @@ class Assembler:
         result = bytes(self.code)
         self.code = saved
         return result
-
-    def finish(self):
-        self.relax_controls()
-        for offset, register, label, addend in self.fixups:
-            if label not in self.labels:
-                raise CompileError(f"undefined symbol: {label}")
-            value = (
-                self.labels[label]
-                + addend
-                + (0 if self.target.pic else self.target.load_address)
-            )
-            self.code[offset : offset + 12] = isa.constant(register, value)
-
 
 __all__ = ["Assembler"]

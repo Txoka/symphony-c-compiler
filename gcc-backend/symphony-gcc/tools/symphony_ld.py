@@ -292,6 +292,11 @@ class Linker:
 
     @staticmethod
     def _apply_reloc(image, site, target, kind, unit_name, symbol, reg=0, fixed_width=True):
+        if kind == "abs16":
+            if not 0 <= target <= 0xFFFF:
+                raise ValueError(f"{unit_name}: address of '{symbol}' ({target:#x}) does not fit U16")
+            image[site + 2:site + 4] = target.to_bytes(2, "big")
+            return
         if kind == "jump_u16":
             if not (0 <= target <= 0xFFFF):
                 raise ValueError(

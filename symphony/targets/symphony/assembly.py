@@ -1,4 +1,4 @@
-"""Render a fixed-address image using stock instructions and symbolic branches."""
+"""Render a target image with symbolic branches."""
 
 import re
 from collections import defaultdict
@@ -25,16 +25,17 @@ def _assembly_names(symbols):
     return names
 
 
-def render_assembly(image, text_size, control_targets):
+def render_assembly(image, text_size, control_targets, link_targets):
     target = image.target
+    origin = 0 if target.pic else target.load_address
     names = _assembly_names(image.symbols)
     labels = defaultdict(list)
     for symbol, address in image.symbols.items():
-        labels[address - target.load_address].append(names[symbol])
+        labels[address - origin].append(names[symbol])
 
     lines = [
-        f"// {target.isa.capitalize()} at {target.load_address:#x}",
-        "// Assemble and link at this address. BSS requires zeroed RAM.",
+        f"// {target.isa.capitalize()} ({'position-independent' if target.pic else f'at {origin:#x}'})",
+        "// BSS requires zeroed RAM.",
         "// .text",
         "// .globl _start",
     ]
@@ -48,11 +49,14 @@ def render_assembly(image, text_size, control_targets):
                 comment = f"  // target: {label}"
             else:
                 operands[0] = label
+        if offset in link_targets:
+            operands[-1] = names[link_targets[offset]]
         arguments = f" {', '.join(operands)}" if operands else ""
         lines.append(f"    {mnemonic}{arguments}{comment}")
 
     # Keep bytes in the same section so their existing alignment and offsets
     # survive reassembly. BSS addresses are fixed and occupy no image bytes.
+    max_bytes = target.asm_data_bits // 8
     cursor = text_size
     image_size = len(image.binary)
     if cursor < image_size:
@@ -60,7 +64,9 @@ def render_assembly(image, text_size, control_targets):
     for offset in sorted(set(labels) | {image_size}):
         if not text_size <= offset <= image_size:
             continue
-        lines.extend(f"    U8 {byte:#04x}" for byte in image.binary[cursor:offset])
+        for start in range(cursor, offset, max_bytes):
+            chunk = image.binary[start:min(start + max_bytes, offset)]
+            lines.append(f"    U{len(chunk) * 8} 0x{chunk.hex()}")
         cursor = offset
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
     if "@bss.start" in image.symbols:
@@ -68,6 +74,6 @@ def render_assembly(image, text_size, control_targets):
         lines.append(f"// BSS [{start:#x}, {end:#x})")
     for offset in sorted(labels):
         if offset > image_size:
-            address = target.load_address + offset
+            address = origin + offset
             lines.extend(f"// {label} = {address:#x}" for label in labels[offset])
     return "\n".join(lines) + "\n"

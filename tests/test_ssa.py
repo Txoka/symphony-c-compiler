@@ -12,7 +12,7 @@ from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
-from symphony.middle.model import INT, UINT
+from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
     LoopTransformationCost,
     exact_trip_count,
@@ -50,6 +50,7 @@ from symphony.middle.ssa.verify import SSAVerificationError
 from symphony.emulator import Machine, native_available, native_run
 from symphony.targets.symphony import generate, Target
 from symphony.targets.symphony.legalize import legalize_runtime_arithmetic
+from symphony.targets.symphony.layout import backedge_layout
 
 
 def _build(source):
@@ -551,6 +552,31 @@ class InlineTests(unittest.TestCase):
 
 
 class OptimizationTests(unittest.TestCase):
+    def test_backedge_layout_only_bypasses_coalesced_edge_copies(self):
+        function = FunctionIR("loop", [], [], [
+            BasicBlock("entry", [Instruction("jump", extra="body")]),
+            BasicBlock("test", [
+                Instruction("cbranch_if", args=(1, 0), type=UINT, extra=("==", "exit")),
+            ]),
+            BasicBlock("continue", [
+                Instruction("copy", 2, (1,), UINT),
+                Instruction("jump", extra="body"),
+            ]),
+            BasicBlock("body", [
+                Instruction("store", args=(2, 0), type=UINT),
+                Instruction("jump", extra="test"),
+            ]),
+            BasicBlock("exit", [Instruction("return")]),
+        ], 3)
+
+        original = function.instructions
+        self.assertEqual(backedge_layout(function, {1: 3, 2: 4}), original)
+        optimized = backedge_layout(function, {1: 3, 2: 3})
+        self.assertEqual([item.op for item in optimized],
+                         ["label", "store", "cbranch_if", "return"])
+        self.assertEqual(optimized[2].extra, ("!=", "body"))
+        self.assertEqual(function.instructions, original)
+
     def test_allocator_marks_call_crossing_values_and_interference(self):
         function = FunctionIR("alloc", [], [], [BasicBlock("entry", [
             Instruction("const", 0, (), INT, 1),
@@ -585,6 +611,49 @@ class OptimizationTests(unittest.TestCase):
         groups = copy_coalescing_groups(function, range(4), graph)
         self.assertIn({0, 1, 2}, groups)
         self.assertIn({3}, groups)
+
+    def test_allocator_coalesces_word_cast_without_clobbering_live_source(self):
+        function = FunctionIR("word_cast", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), UINT, (1, "address")),
+            Instruction("cast", 1, (0,), pointer(UINT)),
+            Instruction("cast", 2, (0,), CHAR),
+            Instruction("store", args=(1, 2), type=CHAR),
+            Instruction("return", args=(0,), type=UINT),
+        ])], 3)
+        graph, _ = interference_graph(function)
+        self.assertIn({0, 1}, copy_coalescing_groups(function, range(3), graph))
+
+        # In lowered IR the cursor can be redefined while the old address
+        # is still needed. That definition must keep the two values apart.
+        function.blocks[0].instructions.insert(3, Instruction("const", 0, (), UINT, 4))
+        graph, _ = interference_graph(function)
+        self.assertIn(1, graph[0])
+        self.assertNotIn({0, 1}, copy_coalescing_groups(function, range(3), graph))
+
+    def test_allocator_only_coalesces_integer_casts_with_proven_representation(self):
+        u8 = Type(size=1, signed=False)
+        i16 = Type(size=2, signed=True)
+        u16 = Type(size=2, signed=False)
+        for source, dest, op, coalesces in (
+            (u16, INT, "load", True),
+            (i16, UINT, "load", True),
+            (u8, i16, "load", True),
+            (i16, u16, "load", False),
+            (u16, i16, "load", False),
+            (UINT, u16, "load", False),
+            (u16, INT, "param", False),
+            (UINT, INT, "param", True),
+        ):
+            with self.subTest(source=source, dest=dest, op=op):
+                args = (2,) if op == "load" else ()
+                function = FunctionIR("integer_cast", [], [], [BasicBlock("entry", [
+                    Instruction(op, 0, args, source),
+                    Instruction("cast", 1, (0,), dest),
+                    Instruction("return", args=(1,), type=dest),
+                ])], 3)
+                graph, _ = interference_graph(function)
+                groups = copy_coalescing_groups(function, (0, 1), graph)
+                self.assertEqual({0, 1} in groups, coalesces)
 
     def test_allocator_does_not_coalesce_distinct_pinned_homes(self):
         function = FunctionIR("pins", [], [], [BasicBlock("entry", [

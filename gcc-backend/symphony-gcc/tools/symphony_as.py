@@ -87,19 +87,12 @@ def parse_register_operand(tok):
     return parse_register(tok.strip())
 
 
-def parse_mem_operand(tok):
-    """`[reg]` -> Register."""
-    tok = tok.strip()
-    m = re.fullmatch(r"\[\s*([A-Za-z0-9]+)\s*\]", tok)
-    if not m:
-        raise ValueError(f"expected [reg] memory operand, got {tok!r}")
-    return parse_register(m.group(1))
-
-
-def parse_persistent_address(tok):
+def parse_address_operand(tok, *, require_brackets=False):
     tok = tok.strip()
     if tok.startswith("[") and tok.endswith("]"):
         tok = tok[1:-1].strip()
+    elif require_brackets:
+        raise ValueError(f"expected a bracketed memory operand, got {tok!r}")
     try:
         return parse_register_operand(tok), False
     except ValueError:
@@ -233,7 +226,7 @@ class Assembler:
                     self.labels[name] = (self.cur_section, offsets[self.cur_section])
                 parsed_lines.append(("label", name))
                 continue
-            if line.startswith(".") or line.split(None, 1)[0] == "U8":
+            if line.startswith(".") or re.match(r"^U[0-9]+(?:\s|$)", line):
                 self._handle_directive(line, offsets, parsed_lines)
                 continue
             # instruction
@@ -324,8 +317,14 @@ class Assembler:
             offsets[self.cur_section] += len(data)
             return
 
-        if name == "U8":
-            data = bytes([int(rest, 0)])
+        if name.startswith("U") and name[1:].isdigit():
+            bits = int(name[1:])
+            if bits < 8 or bits % 8:
+                raise ValueError(f"{name}: width must be a positive multiple of 8")
+            value = int(rest, 0)
+            if value < 0 or value.bit_length() > bits:
+                raise ValueError(f"value does not fit {name}")
+            data = value.to_bytes(bits // 8, "big")
             parsed_lines.append(("data", self.cur_section, data))
             offsets[self.cur_section] += len(data)
             return
@@ -435,7 +434,7 @@ class Assembler:
             return INSN_SLOT
         if mnem in ("store_32", "store_16", "store_8", "load_32", "load_16", "load_8"):
             return INSN_SLOT
-        if mnem == "nop":
+        if mnem in ("nop", "halt"):
             return INSN_SLOT
         if mnem == "mov":
             return INSN_SLOT
@@ -472,12 +471,18 @@ class Assembler:
         if mnem == "jmp" or mnem in COND_JUMP:
             (t,) = operands
             return len(isa.jump("jmp", Register.ZR, not self._is_register(t)))
-        if mnem in ("store_32", "store_16", "store_8", "load_32", "load_16", "load_8"):
-            return len(isa.store(4, Register.ZR, Register.ZR))
+        if mnem in ("store_32", "store_16", "store_8"):
+            address, immediate = parse_address_operand(operands[0], require_brackets=True)
+            return len(isa.store(4, address, Register.ZR, immediate))
+        if mnem in ("load_32", "load_16", "load_8"):
+            address, immediate = parse_address_operand(operands[1], require_brackets=True)
+            return len(isa.load(4, Register.ZR, address, immediate))
         if mnem == "push":
             return len(isa.push(Register.SP))
         if mnem == "pop":
             return len(isa.pop(Register.SP))
+        if mnem == "halt":
+            return len(isa.halt())
         if mnem == "nop":
             return len(isa.mov(Register.ZR, Register.ZR))
         if mnem == "input" or mnem == "keyboard" or mnem in ("time_0", "time_1") or mnem == "counter":
@@ -490,7 +495,7 @@ class Assembler:
             return len(isa.screen(0, Register.ZR, False)) if self._is_register(value) else len(isa.screen(0, 0, True))
         if mnem in ("persistent_load", "persistent_store"):
             address = operands[1] if mnem == "persistent_load" else operands[0]
-            _, immediate = parse_persistent_address(address)
+            _, immediate = parse_address_operand(address)
             return len(isa.persistent_load(Register.ZR, 0, immediate))
         if mnem == "link_return":
             return len(isa.link_return())
@@ -553,7 +558,7 @@ class Assembler:
             except ValueError:
                 imm = parse_int_or_symbol(b)
                 if not isinstance(imm, int):
-                    raise ValueError(f"ALU immediate operand must be a literal: {b}")
+                    imm = self._resolve_or_reloc(b, section, offset, "abs16")
                 if imm < 0:
                     imm &= 0xFFFF
                 return self._enc(isa.alu(mnem, dr, ar, imm, True))
@@ -583,16 +588,16 @@ class Assembler:
         if mnem in ("store_32", "store_16", "store_8"):
             size = {"store_32": 4, "store_16": 2, "store_8": 1}[mnem]
             mem, val = operands
-            addr_reg = parse_mem_operand(mem)
+            address, immediate = parse_address_operand(mem, require_brackets=True)
             val_reg = parse_register_operand(val)
-            return self._enc(isa.store(size, addr_reg, val_reg))
+            return self._enc(isa.store(size, address, val_reg, immediate))
 
         if mnem in ("load_32", "load_16", "load_8"):
             size = {"load_32": 4, "load_16": 2, "load_8": 1}[mnem]
             dst, mem = operands
             dst_reg = parse_register_operand(dst)
-            addr_reg = parse_mem_operand(mem)
-            return self._enc(isa.load(size, dst_reg, addr_reg))
+            address, immediate = parse_address_operand(mem, require_brackets=True)
+            return self._enc(isa.load(size, dst_reg, address, immediate))
 
         if mnem == "push":
             (r,) = operands
@@ -601,6 +606,9 @@ class Assembler:
         if mnem == "pop":
             (r,) = operands
             return self._enc(isa.pop(parse_register_operand(r)))
+
+        if mnem == "halt":
+            return self._enc(isa.halt())
 
         if mnem == "nop":
             return self._enc(isa.mov(Register.ZR, Register.ZR))
@@ -653,14 +661,14 @@ class Assembler:
 
         if mnem == "persistent_load":
             d, address = operands
-            value, immediate = parse_persistent_address(address)
+            value, immediate = parse_address_operand(address)
             return self._enc(isa.persistent_load(
                 parse_register_operand(d), value, immediate
             ))
 
         if mnem == "persistent_store":
             address, value = operands
-            target, immediate = parse_persistent_address(address)
+            target, immediate = parse_address_operand(address)
             return self._enc(isa.persistent_store(
                 target, parse_register_operand(value), immediate
             ))
