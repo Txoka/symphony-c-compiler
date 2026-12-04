@@ -1763,6 +1763,73 @@ class EncodingTests(unittest.TestCase):
             steps.append(machine.steps)
         self.assertLess(steps[1], steps[0])
 
+    def test_growth_order_can_save_the_last_bytes_for_inlining(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            int main(void) {
+                for (unsigned i = 0; i < 3; ++i) output(input() + i);
+                unsigned x = input();
+                int sum = match(x) + match(x + 3);
+                while (x) { sum += match(x); x = input(); }
+                return sum;
+            }
+        """
+        # The fixed-width encoding makes each alternative fit in 30 bytes
+        # of growth. Buying both needs 32.
+        def measure(order):
+            image = _compile_source(source, target=Target(isa="symphony"), optimizations={
+                "growth_order": order, "max_growth_bytes": 30, "max_growth_percent": -1,
+            }).image
+            machine = Machine(image.binary, inputs=[1, 2, 3] + [65] * 32 + [0], symphony=True)
+            self.assertEqual(machine.run(image.symbols["_halt"]), 34)
+            self.assertEqual(machine.outputs, [1, 3, 5])
+            return len(image.binary), machine.steps
+
+        loop = measure("unroll-first")
+        inline = measure("inline-first")
+        self.assertLess(loop[0], inline[0])
+        self.assertLess(inline[1], loop[1])
+        self.assertEqual(measure("benefit-per-byte"), inline)
+
+    def test_inlining_exposes_counted_loop_under_one_growth_budget(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            int main(void) {
+                unsigned x = input();
+                int sum = match(x) + match(x + 3);
+                for (unsigned i = 0; i < 32; ++i) sum += match(input() + i);
+                return sum;
+            }
+        """
+
+        def measure(**settings):
+            image = _compile_source(source, target=Target(), optimizations=settings).image
+            machine = Machine(image.binary, inputs=(65,) * 33)
+            self.assertEqual(machine.run(image.symbols["_halt"]), 29)
+            return len(image.binary), machine.steps
+
+        inline_only = measure(max_growth_percent=75, partial_trip_unrolling=False)
+        self.assertEqual(measure(max_growth_percent=25), inline_only)
+        combined = measure(max_growth_percent=75)
+        self.assertGreater(combined[0], inline_only[0])
+        self.assertLess(combined[1], inline_only[1])
+        for order in ("inline-first", "unroll-first"):
+            self.assertEqual(measure(max_growth_percent=75, growth_order=order), combined)
+        self.assertEqual(measure(max_growth_percent=75, max_growth_bytes=50), inline_only)
+        # The joint trial can pass the savings threshold even when the
+        # standalone inline does not merit its extra linked bytes.
+        strict = {"max_growth_percent": 75, "min_savings_per_byte": 0.8}
+        self.assertEqual(measure(**strict), combined)
+        self.assertGreater(measure(**strict, partial_trip_unrolling=False)[1], inline_only[1])
+        with self.assertRaisesRegex(ValueError, "growth_order"):
+            measure(growth_order="invalid")
+
     def test_early_unrolling_arguments_bound_linked_size(self):
         source = (
             "#include <symphony.h>\n"

@@ -35,6 +35,8 @@ OPTIMIZATIONS = {
     # -1 disables that limit. When both limits apply, use the smaller one.
     "max_growth_bytes": -1,
     "max_growth_percent": 10.0,
+    # Priority for transformations sharing the linked growth budget.
+    "growth_order": "benefit-per-byte",
     # Minimum estimated instructions saved per extra linked byte.
     "min_savings_per_byte": 0.1,
 
@@ -447,6 +449,10 @@ def enabled(name):
 def checked_setting(name, value):
     if name not in OPTIMIZATIONS:
         raise ValueError(f"unknown optimization {name!r}")
+    if name == "growth_order":
+        if value not in ("benefit-per-byte", "unroll-first", "inline-first"):
+            raise ValueError("growth_order requires benefit-per-byte, unroll-first or inline-first")
+        return value
     kind = type(OPTIMIZATIONS[name])
     if kind is bool:
         if isinstance(value, str) and value.lower() in ("true", "false"):

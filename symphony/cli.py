@@ -89,7 +89,7 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
         help="emulator engine (default: native when installed, otherwise python)",
     )
     p.add_argument("--opt", action="append", default=[], metavar="NAME=VALUE",
-                   help="override a boolean or numeric optimization registry setting (repeatable)")
+                   help="override an optimization registry setting (repeatable)")
     args = p.parse_args(argv)
     try:
         settings = {}
