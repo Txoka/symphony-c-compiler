@@ -16,6 +16,7 @@ update and every use of the header phi observes the right iteration value.
 
 from ..analysis.cfg import TERMINATORS, build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
+from ..analysis.scalar_evolution import counted_range
 from ..analysis.profitability import (
     LoopTransformationCost,
     exact_trip_count,
@@ -879,7 +880,11 @@ def scale_bounded_inductions(function, *, header_label=None):
         shift = shifts.pop()
         # The exit comparison must have the same ordering before and after
         # scaling. Include the last update, which may overshoot the bound.
-        ceiling = max(initial, limit + max(steps) - (test.extra[0] == ">="))
+        proof = counted_range(cfg, loop, definitions)
+        if proof is not None:
+            ceiling = max(limit, max(steps), proof[1].start, proof[1].exit_value)
+        else:
+            ceiling = max(initial, limit + max(steps) - (test.extra[0] == ">="))
         if not 1 <= shift < 32 or ceiling << shift > 0xffffffff:
             continue
 

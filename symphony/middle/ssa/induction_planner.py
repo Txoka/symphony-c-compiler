@@ -5,6 +5,7 @@ from copy import deepcopy
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..analysis.profitability import live_pressure_by_block
+from ..analysis.scalar_evolution import counted_range
 from ..ir import Instruction
 from .induction import (
     _insert_before_terminator, _step_from, convert_pointer_limit_loops,
@@ -101,8 +102,11 @@ def plan_inductions(function, clean):
     saving = 0
     for loop in loops:
         depth = sum(loop.blocks <= enclosing.blocks for enclosing in loops)
-        weight = (enabled("loop_unknown_trip_count")
-                  * enabled("loop_depth_weight") ** (depth - 1))
+        definitions = {item.dst: item for item in function.instructions if item.dst is not None}
+        proof = counted_range(cfg, loop, definitions)
+        trips = (proof[1].max_iterations if proof is not None and proof[1].exact
+                 else enabled("loop_unknown_trip_count"))
+        weight = max(1, trips) * enabled("loop_depth_weight") ** (depth - 1)
         choices = []
         if enabled("scale_bounded_inductions"):
             choices.extend((scale_bounded_inductions, _carry_scaled_index))
@@ -126,6 +130,7 @@ def plan_inductions(function, clean):
                 best_cost, best = cost, variant
         if best is not None:
             function.blocks, function.values = best.blocks, best.values
+            cfg = build_cfg(function)
             saving += original_cost - best_cost
     return saving
 
