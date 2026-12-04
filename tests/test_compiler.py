@@ -840,6 +840,29 @@ class ExecutionTests(unittest.TestCase):
                 value & 0xFFFFFFFF for i in range(5) for value in (i - offset, i + offset)
             ])
 
+    def test_partial_unroll_preserves_even_trip_loop_values(self):
+        template = """
+            #include <symphony.h>
+            int main(void) {
+                unsigned int x = input();
+                for (int i = 0; i < COUNT; ++i) {
+                    if (x & 1u) x = 3u * x + 1u;
+                    else x >>= 1;
+                }
+                return x;
+            }
+        """
+        for count in (9, 10):
+            for enabled in (False, True):
+                result = _compile_source(template.replace("COUNT", str(count)), target=Target(),
+                                         optimizations={"partial_trip_unrolling": enabled})
+                for value in (1, 6, 0x7fffffff):
+                    expected = value
+                    for _ in range(count):
+                        expected = (3 * expected + 1) & 0xffffffff if expected & 1 else expected >> 1
+                    machine = Machine(result.image.binary, inputs=(value,))
+                    self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {

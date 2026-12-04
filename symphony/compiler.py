@@ -39,7 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.optimizations import optimization_settings
-from .middle.ssa.unroll import unroll_one_loop
+from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
@@ -243,7 +243,9 @@ class Compiler:
             propagate_global_copies(function)
             verify(function)
         plans = []
-        if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
+        if (optimization_enabled("partial_trip_unrolling")
+                or optimization_enabled("early_trip_unrolling")
+                and optimization_enabled("known_trip_full_unrolling")):
             plans = _early_loop_plans(ir)
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
@@ -251,14 +253,19 @@ class Compiler:
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         accepted = set()
-        for _, name, header, benefit in plans:
+        for _, name, header, benefit, partial in plans:
             trial = deepcopy(ir)
-            selected = accepted | {(name, header)}
+            selected = accepted | {(name, header, partial)}
             for function in trial.functions:
                 for block in list(function.blocks):
-                    if (function.name, block.label) in selected:
-                        if unroll_one_loop(function, header=block.label) is not None:
-                            _clean_loop_form(function)
+                    if (function.name, block.label, False) in selected:
+                        changed = unroll_one_loop(function, header=block.label)
+                    elif (function.name, block.label, True) in selected:
+                        changed = partially_unroll_two(function, block.label)
+                    else:
+                        continue
+                    if changed is not None:
+                        _clean_loop_form(function)
             try:
                 candidate, inlined, specialized = self._lower(frontend, trial)
             except (ConditionalBranchRangeError, ImageCapacityError):
@@ -614,15 +621,21 @@ def _early_loop_plans(module):
             ):
                 continue
             trial = deepcopy(function)
-            trips = unroll_one_loop(trial, header=loop.header)
+            trips = None
+            partial = False
+            if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
+                trips = unroll_one_loop(trial, header=loop.header)
+            if trips is None and optimization_enabled("partial_trip_unrolling"):
+                trips = partially_unroll_two(trial, loop.header)
+                partial = True
             if trips is None or trips < 2:
                 continue
             _clean_loop_form(trial)
-            # A counted iteration has an update, comparison and branch.
-            # Charge cloned work in the ranking; acceptance uses linked bytes.
-            benefit = 3 * trips
+            # A paired iteration skips a comparison and a branch. Full
+            # expansion can remove the induction update as well.
+            benefit = trips if partial else 3 * trips
             extra = max(1, len(trial.instructions) - len(function.instructions))
-            plans.append((-benefit / extra, function.name, loop.header, benefit))
+            plans.append((-benefit / extra, function.name, loop.header, benefit, partial))
     return sorted(plans)
 
 

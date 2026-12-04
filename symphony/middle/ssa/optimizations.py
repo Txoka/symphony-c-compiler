@@ -18,6 +18,9 @@ from math import isfinite
 OPTIMIZATIONS = {
     # Optional loop and allocation alternatives share one linked-image budget.
     "early_trip_unrolling": True,
+
+    # Pair iterations of small loops with a proven even trip count.
+    "partial_trip_unrolling": True,
     "loop_induction_planning": True,
 
     # Move one invariant affine offset choice into the loop preheader.
