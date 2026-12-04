@@ -544,6 +544,14 @@ def _early_loop_plans(module):
             # multiply the amount of IR constructed before the size check.
             if any(inner.blocks < loop.blocks for inner in loops):
                 continue
+            # Duplicating calls can change inlining, argument moves and the
+            # set of values live across clobbers. The counted-loop estimate
+            # does not price those changes.
+            if any(
+                item.op in ("call", "direct_call", "tailcall", "direct_tailcall")
+                for label in loop.blocks for item in cfg.by_label[label].instructions
+            ):
+                continue
             trial = deepcopy(function)
             trips = unroll_one_loop(trial, header=loop.header)
             if trips is None or trips < 2:

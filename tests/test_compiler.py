@@ -1584,10 +1584,13 @@ class EncodingTests(unittest.TestCase):
                 {**opts, "min_savings_per_byte": 1000},
             )
         )
+        steps = []
         for result in (expanded, default, byte_limit, percent_limit, savings_limit):
             machine = Machine(result.image.binary, inputs=(10,) * 8)
             self.assertEqual(machine.run(result.image.symbols["_halt"]), 7)
             self.assertEqual(machine.outputs, [10, 10, 11, 9, 12, 8, 13, 7])
+            steps.append(machine.steps)
+        self.assertLess(steps[0], steps[1])
         self.assertGreater(len(expanded.image.binary), len(default.image.binary))
         for result in (byte_limit, percent_limit, savings_limit):
             self.assertEqual(result.image.binary, default.image.binary)
