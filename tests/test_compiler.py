@@ -815,6 +815,31 @@ class ExecutionTests(unittest.TestCase):
         for value, expected in ((0, 0x1234), (1, 0x1278)):
             run(source, expected, inputs=(value,))
 
+    def test_loop_invariant_offset_choice_preserves_both_arms(self):
+        source = """
+            int main(void) {
+                int wide = input(), count = input();
+                for (int i = 0; i < count; ++i) {
+                    int left, right;
+                    if (wide) {
+                        left = i - 32;
+                        right = i + 32;
+                    } else {
+                        left = i - 1;
+                        right = i + 1;
+                    }
+                    output(left);
+                    output(right);
+                }
+                return count;
+            }
+        """
+        for wide, offset in ((0, 1), (1, 32)):
+            _, machine = run(source, 5, inputs=(wide, 5))
+            self.assertEqual(machine.outputs, [
+                value & 0xFFFFFFFF for i in range(5) for value in (i - offset, i + offset)
+            ])
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {

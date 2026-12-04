@@ -19,6 +19,9 @@ OPTIMIZATIONS = {
     # Optional loop and allocation alternatives share one linked-image budget.
     "early_trip_unrolling": True,
     "loop_induction_planning": True,
+
+    # Move one invariant affine offset choice into the loop preheader.
+    "invariant_affine_choices": True,
     "regional_spill_placement": True,
 
     # Try alternative homes for hot spills and price the linked instructions.

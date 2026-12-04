@@ -42,6 +42,7 @@ from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.unroll import unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
+from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import (
@@ -675,6 +676,9 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     for function in module.functions:
+        if optimization_enabled("invariant_affine_choices"):
+            if hoist_invariant_affine_choices(function):
+                _clean_loop_form(function)
         if optimization_enabled("unsigned_carry_combining"):
             combine_unsigned_carries(function)
         if optimization_enabled("materialize_boolean_diamonds"):
