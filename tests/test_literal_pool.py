@@ -31,3 +31,14 @@ class LiteralPoolTests(unittest.TestCase):
                     ("load_32", ["r3", "[0x104]"]),
                     ("jne", ["r3"]),
                 ])
+
+    def test_wide_addend_on_a_low_symbol(self):
+        assembler = Assembler(Target(isa="comphony-ext"))
+        assembler.label("base")
+        assembler.address(1, "base", 0x10000)
+        assembler.address(2, "base", 0x10000)
+        assembler.finish()
+        self.assertEqual(assembler.text_start, 8)
+        self.assertEqual(int.from_bytes(assembler.code[4:8], "big"), 0x10008)
+        instructions = list(decode_text(assembler.code[8:], assembler.target))
+        self.assertEqual([op for _, op, _ in instructions], ["load_32", "load_32"])

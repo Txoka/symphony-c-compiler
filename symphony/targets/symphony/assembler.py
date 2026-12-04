@@ -386,7 +386,7 @@ class Assembler:
         sizes, short_links, labels, shrink = relax(0, pool)
         text_size = len(self.code) - shrink[-1]
         if (enabled("low_literal_pool") and enabled("wide_constant_pool") and not self.target.pic
-                and load_address < 0x10000 <= load_address + max(labels.values(), default=text_size)):
+                and 0 <= load_address < 0x10000):
             uses = Counter(
                 word_key(fixup) for fixup, size in zip(self.fixups, sizes)
                 if size and fixup.label is not None
