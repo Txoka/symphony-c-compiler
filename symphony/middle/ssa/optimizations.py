@@ -16,6 +16,8 @@ from math import isfinite
 
 
 OPTIMIZATIONS = {
+    # Reuse proven reaching memory values through loop iterations.
+    "loop_scalar_forwarding": True,
     # Redirect known incoming phi values directly to the consuming branch arm.
     "thread_predicate_edges": True,
     # Prefer hot functions below the absolute 16-bit branch-address boundary.

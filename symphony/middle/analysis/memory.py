@@ -28,10 +28,14 @@ class Region:
 class MemoryLocations:
     """Resolve addresses through representation-preserving copies and offsets."""
 
-    def __init__(self, function, globals_):
+    def __init__(self, function, globals_, *, parameter_fields=False):
         self.definitions = {item.dst: item for item in function.instructions if item.dst is not None}
         self.sizes = {("global", g.symbol.key): g.symbol.type.size for g in globals_}
         self.sizes.update({("local", s.key): s.type.size for s in function.locals})
+        self.parameter_sizes = {
+            index: symbol.type.base.size for index, symbol in enumerate(function.params)
+            if parameter_fields and symbol.type.kind == "pointer" and symbol.type.base.size
+        }
         self.cache = {}
 
     def constant(self, value):
@@ -80,7 +84,9 @@ class MemoryLocations:
             return None
         # A parameter's origin alone does not establish a non-wrapping offset.
         if region.kind == "param":
-            return region.whole_object()
+            extent = self.parameter_sizes.get(region.object, 0)
+            if not 0 <= region.offset <= extent - width:
+                return region.whole_object()
         return Region(region.kind, region.object, region.offset, width)
 
     def argument(self, value):

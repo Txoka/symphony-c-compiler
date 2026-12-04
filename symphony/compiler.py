@@ -39,6 +39,7 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.loop_scalars import forward_loop_scalars
 from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.reductions import fold_affine_reductions
@@ -1005,7 +1006,10 @@ def _select_unrolled_image(baseline, candidate, target):
 
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
+    effects = summarize_effects(module) if optimization_enabled("loop_scalar_forwarding") else None
     for function in module.functions:
+        if effects is not None and forward_loop_scalars(function, module.globals, effects):
+            _clean_loop_form(function)
         if optimization_enabled("invariant_affine_choices"):
             if hoist_invariant_affine_choices(function):
                 _clean_loop_form(function)
