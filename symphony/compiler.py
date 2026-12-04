@@ -384,33 +384,26 @@ class Compiler:
                     yield max(options, key=lambda c: c.priority(best))
 
         while True:
-            competing = False
             if policy == "unroll-first":
                 choice = next(loop_choices(), None) or next(inline_choices(), None)
             elif policy == "inline-first":
                 choice = next(inline_choices(), None) or next(loop_choices(), None)
             else:
-                loops, helpers = loop_choices(), inline_choices()
-                loop, helper = next(loops, None), next(helpers, None)
-                competing = loop is not None and helper is not None
-                if competing:
-                    remaining = None if limit is None else baseline + limit - len(best.image.binary)
-                    choice = _choose_growth(chain((loop, helper), loops, helpers), best, remaining)
-                else:
-                    choice = loop or helper
+                remaining = None if limit is None else baseline + limit - len(best.image.binary)
+                choice = _choose_growth(chain(loop_choices(), inline_choices()), best, remaining)
             if choice is None:
                 return best
             best = choice.candidate
             if choice.plan is not None:
                 selected_loops.append(choice.plan)
-                loop_start = 0 if competing else choice.index + 1
+                loop_start = 0 if policy == "benefit-per-byte" else choice.index + 1
                 repeated, specialization = choice.repeated, choice.specialization
                 inline_start = 0
             elif choice.post_plan and not choice.helper:
                 post_inline_loops.append(choice.post_plan)
                 use_repeated = choice.use_repeated
             else:
-                inline_start = 0 if competing else choice.index + 1
+                inline_start = 0 if policy == "benefit-per-byte" else choice.index + 1
                 use_repeated = choice.use_repeated
                 if choice.helper:
                     repeated = None
