@@ -77,7 +77,7 @@ def _matching_scaled_addresses(cfg, loop, original, index, base, scale,
                 yield item
 
 
-def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
+def reduce_induction_strength(function, allow_scaled=False, scaled_only=False, *, header_label=None):
     """Turn loop-local ``base + induction_phi`` expressions into recurrences."""
     changed = False
     while True:
@@ -125,6 +125,8 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
 
         rewrite = None
         for loop in loops:
+            if header_label is not None and loop.header != header_label:
+                continue
             header = cfg.by_label[loop.header]
             outside = [p for p in header.predecessors if p not in loop.blocks]
             if len(outside) != 1:
@@ -424,7 +426,7 @@ def reduce_scaled_induction_strength(function):
     return reduce_induction_strength(function, allow_scaled=True, scaled_only=True)
 
 
-def convert_pointer_limit_loops(function):
+def convert_pointer_limit_loops(function, *, header_label=None):
     """Compare a derived pointer recurrence with ``base + bound`` at loop exit."""
     cfg = build_cfg(function)
     if not cfg.blocks:
@@ -454,6 +456,8 @@ def convert_pointer_limit_loops(function):
                 uses.setdefault(value, []).append(item)
 
     for loop in sorted(find_natural_loops(dominators), key=lambda item: len(item.blocks)):
+        if header_label is not None and loop.header != header_label:
+            continue
         header = cfg.by_label[loop.header]
         outside = [value for value in header.predecessors if value not in loop.blocks]
         condition = header.terminator()
@@ -794,7 +798,7 @@ def convert_descending_index_loops(function):
     return False
 
 
-def scale_bounded_inductions(function):
+def scale_bounded_inductions(function, *, header_label=None):
     """Use a scaled loop index directly when all data uses need that scale."""
     cfg = build_cfg(function)
     tree = build_dominator_tree(cfg)
@@ -812,6 +816,8 @@ def scale_bounded_inductions(function):
         return item.extra if item is not None and item.op == "const" else None
 
     for loop in find_natural_loops(tree):
+        if header_label is not None and loop.header != header_label:
+            continue
         header = cfg.by_label[loop.header]
         test = header.terminator()
         entries = [p for p in header.predecessors if p not in loop.blocks]

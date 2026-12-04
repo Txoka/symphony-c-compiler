@@ -40,6 +40,7 @@ from .middle.ssa import (
 )
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.unroll import unroll_one_loop
+from .middle.ssa.induction_planner import plan_inductions
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import inline_selected_functions, select_repeated_inline_candidates
@@ -483,6 +484,11 @@ class Compiler:
             if optimization_enabled("size_aware_repeated_inlining") else ()
         )
         alternative = deepcopy(ir) if names else None
+        planned = None
+        if optimization_enabled("loop_induction_planning"):
+            candidate = deepcopy(ir)
+            if sum(plan_inductions(function, _clean_loop_form) for function in candidate.functions):
+                planned = candidate
         ir, image = _finalize_with_unrolling(ir, self.target)
         if alternative is not None:
             inline_selected_functions(alternative, names)
@@ -494,6 +500,14 @@ class Compiler:
             else:
                 if len(alternative_image.binary) <= len(image.binary):
                     ir, image = alternative, alternative_image
+        if planned is not None:
+            try:
+                trial, trial_image = _finalize_with_unrolling(planned, self.target)
+            except ConditionalBranchRangeError:
+                pass
+            else:
+                if len(trial_image.binary) <= len(image.binary):
+                    ir, image = trial, trial_image
         return Compilation(
             frontend.parsed,
             frontend.typed,
