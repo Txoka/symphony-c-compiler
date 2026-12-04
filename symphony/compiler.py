@@ -63,6 +63,7 @@ from .middle.ssa.loop_memory import (
 )
 from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
+from .targets.symphony.function_layout import order_functions
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.config import ImageCapacityError
@@ -224,7 +225,19 @@ class Compiler:
 
     def finish(self, frontend) -> Compilation:
         with optimization_settings(self.optimizations):
-            return self._optimize(frontend)
+            result = self._optimize(frontend)
+            if (optimization_enabled("short_address_function_layout") and not self.target.pic
+                    and self.target.load_address < 0x10000
+                    and any(result.image.symbols[fn.name] >= 0x10000 for fn in result.ir.functions)):
+                trial = deepcopy(result.ir)
+                trial.functions = order_functions(trial.functions)
+                try:
+                    image = generate(trial, self.target)
+                except (ConditionalBranchRangeError, ImageCapacityError):
+                    return result
+                if len(image.binary) < len(result.image.binary):
+                    result.ir, result.image = trial, image
+            return result
 
     def _optimize(self, frontend):
         ir = frontend.ir

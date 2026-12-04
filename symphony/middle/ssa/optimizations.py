@@ -16,6 +16,8 @@ from math import isfinite
 
 
 OPTIMIZATIONS = {
+    # Prefer hot functions below the absolute 16-bit branch-address boundary.
+    "short_address_function_layout": True,
     # Optional loop and allocation alternatives share one linked-image budget.
     "early_trip_unrolling": True,
 
