@@ -168,6 +168,9 @@ OPTIMIZATIONS = {
     # Revisit private byte and pointer facts once counted loops are expanded.
     "post_unroll_private_memory_folding": True,
 
+    # Eliminate matching byte encodes and decodes on unobserved local buffers.
+    "private_endian_buffers": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,

@@ -863,6 +863,38 @@ class ExecutionTests(unittest.TestCase):
                     machine = Machine(result.image.binary, inputs=(value,))
                     self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_private_endian_buffers_keep_observable_bytes_in_order(self):
+        source = """
+            #include <symphony.h>
+            union Buffer { unsigned int words[2]; unsigned char bytes[8]; };
+            void put_le(unsigned char *p, unsigned int x) {
+                p[0] = x; p[1] = x >> 8; p[2] = x >> 16; p[3] = x >> 24;
+            }
+            int main(void) {
+                union Buffer u;
+                unsigned int first = input(), second = input();
+                put_le(u.bytes, first);
+                put_le(u.bytes + 4, second);
+                OBSERVE
+                return (unsigned int)u.bytes[0]
+                    | ((unsigned int)u.bytes[1] << 8)
+                    | ((unsigned int)u.bytes[2] << 16)
+                    | ((unsigned int)u.bytes[3] << 24);
+            }
+        """
+        for observe in (False, True):
+            text = source.replace("OBSERVE", "output(u.bytes[3]);" if observe else "")
+            result = _compile_source(text, target=Target(), optimizations={
+                "single_call_inlining": False, "size_aware_repeated_inlining": False,
+            })
+            if observe:
+                self.assertIn("put_le", result.image.symbols)
+            else:
+                self.assertNotIn("put_le", result.image.symbols)
+            machine = Machine(result.image.binary, inputs=(0x12345678, 0xabcdef98))
+            self.assertEqual(machine.run(result.image.symbols["_halt"]), 0x12345678)
+            self.assertEqual(machine.outputs, [0x12] if observe else [])
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {

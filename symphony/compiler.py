@@ -39,6 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.optimizations import optimization_settings
+from .middle.ssa.private_endian import normalize_private_endian_buffers
 from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
@@ -520,6 +521,15 @@ class Compiler:
                     _clean_loop_form(function)
         remove_unreachable_symbols(ir)
 
+        normalized = None
+        if optimization_enabled("private_endian_buffers"):
+            candidate, changed = normalize_private_endian_buffers(ir)
+            if changed:
+                for function in changed:
+                    _clean_loop_form(function)
+                remove_unreachable_symbols(candidate)
+                normalized = candidate
+
         names = (
             select_repeated_inline_candidates(ir)
             if optimization_enabled("size_aware_repeated_inlining") else ()
@@ -554,6 +564,14 @@ class Compiler:
         if planned is not None:
             try:
                 trial, trial_image = _finalize_with_unrolling(planned, self.target)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                pass
+            else:
+                if len(trial_image.binary) <= len(image.binary):
+                    ir, image = trial, trial_image
+        if normalized is not None:
+            try:
+                trial, trial_image = _finalize_with_unrolling(normalized, self.target)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 pass
             else:
