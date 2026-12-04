@@ -782,6 +782,19 @@ class ExecutionTests(unittest.TestCase):
         for inputs, expected in (((0,), 21), ((1,), 13), ((65535,), 65547)):
             run(source, expected, inputs=inputs)
 
+    def test_private_pointer_field_respects_byte_overwrites_and_joins(self):
+        source = """
+            struct holder { unsigned char *p; };
+            int main(void) {
+                struct holder h;
+                h.p = (unsigned char *)0x1234u;
+                if (input()) ((unsigned char *)&h.p)[3] = 0x78;
+                return (unsigned int)h.p;
+            }
+        """
+        for value, expected in ((0, 0x1234), (1, 0x1278)):
+            run(source, expected, inputs=(value,))
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {
@@ -1932,6 +1945,7 @@ class EncodingTests(unittest.TestCase):
         result = compile_source(source)
         machine = Machine(result.image.binary, 1 << 16)
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 1)
+        self.assertLessEqual(machine.steps, 2)
 
     def test_scalar_locals_fold_to_constant_return(self):
         result = compile_source(

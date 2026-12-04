@@ -592,7 +592,7 @@ def _early_loop_plans(module):
     return sorted(plans)
 
 
-def _cleanup_specialized_module(module):
+def _cleanup_specialized_module(module, *, unrolled=False):
     for function in module.functions:
         sparse_conditional_constant_propagation(function)
         verify(function)
@@ -602,6 +602,11 @@ def _cleanup_specialized_module(module):
         verify(function)
         simplify_control_flow(function)
         verify(function)
+        if (unrolled and optimization_enabled("post_unroll_private_memory_folding")
+                and optimization_enabled("private_aggregate_field_folding")):
+            across_edges = optimization_enabled("private_aggregate_cfg_folding")
+            while fold_private_aggregate_fields(function, across_edges=across_edges):
+                _clean_loop_form(function)
     remove_unreachable_symbols(module)
 
 
@@ -611,7 +616,7 @@ def _finalize_with_unrolling(module, target):
     for function in candidate.functions:
         unrolled |= unroll_known_trip_loops(function)
     if unrolled:
-        _cleanup_specialized_module(candidate)
+        _cleanup_specialized_module(candidate, unrolled=True)
         return _select_unrolled_image(module, candidate, target)
     return module, _finalize_module(module, target)
 
