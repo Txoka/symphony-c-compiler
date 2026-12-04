@@ -583,6 +583,61 @@ def select_hot_constant_argument_helper(module):
     return None
 
 
+def hot_leaf_inline_candidates(module):
+    """Offer one small predicate and one small memory helper for trial."""
+    sites, _ = _call_sites(module)
+    observable = _observable_addresses(module)
+    tails = {item.extra for fn in module.functions for item in fn.instructions
+             if item.op == "direct_tailcall"}
+    depths = {}
+    choices = {}
+    for fn in module.functions:
+        calls = sites[fn.name]
+        if (not 2 <= len(calls) <= 8 or fn.name in observable or fn.name in tails
+                or fn.name == "_start"):
+            continue
+        body = [item for item in fn.instructions
+                if item.op not in ("label", "param", "return", "const", "local_addr", "global_addr")]
+        if not body or len(body) > 24 or any(
+            item.op not in ("copy", "cast", "unary", "binary", "load", "store",
+                            "phi", "branch_if", "cbranch_if", "jump")
+            or item.op == "binary" and item.extra in ("*", "/", "%")
+            for item in body
+        ):
+            continue
+        if find_natural_loops(build_dominator_tree(build_cfg(fn))):
+            continue
+        memory = any(item.op == "store" for item in body)
+        if memory:
+            if not enabled("hot_memory_leaf_inlining"):
+                continue
+        elif (not enabled("hot_predicate_inlining")
+              or any(item.op == "load" for item in body)
+              or not any(item.op in ("branch_if", "cbranch_if") for item in body)
+              or len({caller.name for caller, _, _ in calls}) != 1):
+            continue
+        heat = []
+        for caller, label, _ in calls:
+            if caller.name not in depths:
+                cfg = build_cfg(caller)
+                loops = find_natural_loops(build_dominator_tree(cfg))
+                depths[caller.name] = {
+                    block.label: sum(block.label in loop.blocks for loop in loops)
+                    for block in cfg.blocks
+                }
+            heat.append(depths[caller.name][label])
+        if max(heat) == 0:
+            continue
+        # The call/return pair and argument moves disappear at each site.
+        # The linked growth test accounts for the code duplication.
+        saving = sum((2 + len(fn.params)) * enabled("loop_depth_weight") ** depth
+                     for depth in heat)
+        rank = (-saving / (len(body) * (len(calls) - 1)), -saving, fn.name)
+        if memory not in choices or rank < choices[memory]:
+            choices[memory] = rank
+    return [(name, -saving) for _, saving, name in sorted(choices.values())]
+
+
 def repeated_leaf_inline_saving(module, names):
     """Estimate call overhead removed by duplicating tiny straight-line leaves."""
     for function in module.functions:

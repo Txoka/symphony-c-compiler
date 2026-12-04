@@ -379,6 +379,10 @@ OPTIMIZATIONS = {
 
     # Try inlining a hot helper called with distinct known argument values.
     "hot_constant_argument_inlining": True,
+
+    # Trial small leaves called from loops within the shared linked-size budget.
+    "hot_predicate_inlining": True,
+    "hot_memory_leaf_inlining": False,
     "unsigned_carry_combining": True,
     "known_trip_full_unrolling": True,
 

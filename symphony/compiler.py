@@ -46,7 +46,8 @@ from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import (
-    inline_selected_functions, repeated_leaf_inline_saving, select_hot_constant_argument_helper,
+    hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
+    select_hot_constant_argument_helper,
     select_repeated_inline_candidates,
 )
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches, materialize_boolean_diamonds
@@ -276,17 +277,21 @@ class Compiler:
         best = _select_inline_trial(best, inline_trial, baseline_size, growth_limit)
         if specialization is None:
             return best
-        trial, (name, benefit) = specialization
-        inline_selected_functions(trial, {name})
-        inline_single_call_functions(trial)
-        try:
-            candidate, inlined = self._lower_after_inlining(frontend, trial)
-            candidate = _select_inline_trial(candidate, inlined, baseline_size, growth_limit)
-        except (ConditionalBranchRangeError, ImageCapacityError):
-            return best
-        return candidate if _fits_growth_budget(
-            best, candidate, baseline_size, growth_limit, benefit,
-        ) else best
+        snapshot, offers = specialization
+        selected = set()
+        for name, benefit in offers:
+            trial = deepcopy(snapshot)
+            inline_selected_functions(trial, selected | {name})
+            inline_single_call_functions(trial)
+            try:
+                candidate, inlined = self._lower_after_inlining(frontend, trial)
+                candidate = _select_inline_trial(candidate, inlined, baseline_size, growth_limit)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                continue
+            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
+                best = candidate
+                selected.add(name)
+        return best
 
     def _lower(self, frontend, ir):
         for function in ir.functions:
@@ -389,7 +394,10 @@ class Compiler:
             select_hot_constant_argument_helper(ir)
             if optimization_enabled("hot_constant_argument_inlining") else None
         )
-        specialization = (deepcopy(ir), helper) if helper else None
+        offers = [helper] if helper else []
+        if optimization_enabled("hot_predicate_inlining") or optimization_enabled("hot_memory_leaf_inlining"):
+            offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
+        specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)
         return best, inline_trial, specialization
