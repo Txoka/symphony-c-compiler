@@ -1063,6 +1063,26 @@ class OptimizationTests(unittest.TestCase):
         finally:
             OPTIMIZATIONS["loop_register_budget"] = old
 
+    def test_divmod_distinguishes_different_or_overwritten_local_bytes(self):
+        for other, write, expected in ((0, "", True), (1, "", False),
+                                       (0, "data[0] = 81;", False)):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned int data[2];
+                    unsigned int divisor = 7;
+                    data[0] = 20;
+                    data[1] = 34;
+                    unsigned int r = data[0] % divisor;
+                    {write}
+                    return r + data[{other}] / divisor;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            self.assertEqual(pair_unsigned_divmod(function), expected)
+            verify(function)
+
     def test_divmod_rewrite_does_not_rebuild_unchanged_later_blocks(self):
         later = [Instruction("return", None, (0,), UINT)]
         function = FunctionIR(
