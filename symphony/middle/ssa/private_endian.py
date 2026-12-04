@@ -5,6 +5,8 @@ from copy import deepcopy
 
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
+from ..analysis.dependence import indexed_loop_access
+from ..analysis.memory import MemoryLocations
 from ..analysis.scalar_evolution import counted_range
 from ..ir import Instruction
 from ..model import UINT
@@ -128,8 +130,8 @@ def _native_buffers(fn, writers):
         index, proof = result
         if (not defs[index].type.signed and defs[index].type.size == 4
                 and proof.max_iterations and proof.recurrence.step > 0):
-            step = proof.recurrence.step
-            ranges[index] = proof.body_blocks, proof.start, proof.exit_value - step, step
+            ranges[index] = proof
+    memory = MemoryLocations(fn, ())
     locations, positions, users = {}, {}, defaultdict(set)
     for block in fn.blocks:
         for index, item in enumerate(block.instructions):
@@ -154,21 +156,19 @@ def _native_buffers(fn, writers):
             return None
         name = base[0][0]
         scalars = [(v, c) for v, c in terms if v not in roots]
-        high, stride = low, 0
-        if scalars:
-            if len(scalars) != 1:
-                return None
-            index, scale = scalars[0]
-            range_ = ranges.get(index)
-            if range_ is None or block not in range_[0]:
-                return None
-            _, start, last, step = range_
-            low += scale * start
-            high += scale * last
-            stride = scale * step
-        if high + width > sizes[name]:
+        if not scalars:
+            return (name, low, low + width, 0) if low + width <= sizes[name] else None
+        if len(scalars) != 1:
             return None
-        return name, low, high + width, stride
+        index, _ = scalars[0]
+        if index not in ranges:
+            return None
+        access = indexed_loop_access(value, width, block, index, ranges[index], memory, affine)
+        if access is None:
+            return None
+        first = access.region.offset
+        last = first + access.stride * (access.count - 1)
+        return name, min(first, last), max(first, last) + width, access.stride
 
     writes = defaultdict(dict)
     reads = defaultdict(dict)
