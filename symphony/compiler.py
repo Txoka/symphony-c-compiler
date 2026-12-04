@@ -44,6 +44,7 @@ from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
+from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import MemoryLocations, summarize_effects
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
@@ -473,11 +474,27 @@ class Compiler:
                 function, pressure_budget=_licm_pressure_budget(), memory=memory
             ):
                 verify(function)
-            if (optimization_enabled("cross_block_load_forwarding")
-                    and forward_available_loads(function, memory=memory)):
+            if not optimization_enabled("cross_block_load_forwarding"):
+                continue
+            if forward_available_loads(function):
                 propagate_global_copies(function)
                 remove_dead_values(function)
                 verify(function)
+            if memory is not None:
+                # A forwarded value can stay live longer than either load
+                # did separately. Prefer the original loads when that would
+                # raise pressure anywhere in the function.
+                snapshot = [list(block.instructions) for block in function.blocks]
+                pressure = live_pressure_by_block(function)
+                locations = MemoryLocations(function, ir.globals)
+                if forward_available_loads(function, memory=(locations, effects)):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    if any(peak > pressure[label]
+                           for label, peak in live_pressure_by_block(function).items()):
+                        for block, items in zip(function.blocks, snapshot):
+                            block.instructions = items
+                    verify(function)
 
     def _finish_after_memory(self, frontend, ir):
         if optimization_enabled("narrow_store_truncation"):
