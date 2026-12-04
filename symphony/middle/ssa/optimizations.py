@@ -367,6 +367,9 @@ OPTIMIZATIONS = {
 
     # Let tiny straight-line leaf clones use the shared linked-size budget.
     "growth_aware_repeated_leaf_inlining": True,
+
+    # Try inlining a hot helper called with distinct known argument values.
+    "hot_constant_argument_inlining": True,
     "unsigned_carry_combining": True,
     "known_trip_full_unrolling": True,
 

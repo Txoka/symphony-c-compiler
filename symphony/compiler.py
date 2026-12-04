@@ -45,7 +45,8 @@ from .middle.ssa.induction_planner import plan_inductions
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import (
-    inline_selected_functions, repeated_leaf_inline_saving, select_repeated_inline_candidates,
+    inline_selected_functions, repeated_leaf_inline_saving, select_hot_constant_argument_helper,
+    select_repeated_inline_candidates,
 )
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
@@ -245,7 +246,7 @@ class Compiler:
             plans = _early_loop_plans(ir)
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
-        best, inline_trial = self._lower(frontend, deepcopy(ir) if plans else ir)
+        best, inline_trial, specialization = self._lower(frontend, deepcopy(ir) if plans else ir)
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         accepted = set()
@@ -258,17 +259,26 @@ class Compiler:
                         if unroll_one_loop(function, header=block.label) is not None:
                             _clean_loop_form(function)
             try:
-                candidate, inlined = self._lower(frontend, trial)
+                candidate, inlined, specialized = self._lower(frontend, trial)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 # A larger form can exceed conditional branch reach or RAM.
                 continue
             if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
-                best, inline_trial, accepted = candidate, inlined, selected
-        if inline_trial is not None:
-            candidate, benefit = inline_trial
-            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
-                return candidate
-        return best
+                best, inline_trial, specialization, accepted = candidate, inlined, specialized, selected
+        best = _select_inline_trial(best, inline_trial, baseline_size, growth_limit)
+        if specialization is None:
+            return best
+        trial, (name, benefit) = specialization
+        inline_selected_functions(trial, {name})
+        inline_single_call_functions(trial)
+        try:
+            candidate, inlined = self._lower_after_inlining(frontend, trial)
+            candidate = _select_inline_trial(candidate, inlined, baseline_size, growth_limit)
+        except (ConditionalBranchRangeError, ImageCapacityError):
+            return best
+        return candidate if _fits_growth_budget(
+            best, candidate, baseline_size, growth_limit, benefit,
+        ) else best
 
     def _lower(self, frontend, ir):
         for function in ir.functions:
@@ -367,7 +377,16 @@ class Compiler:
         # counting those stale edges would incorrectly prevent their sole
         # reachable call site from being inlined.
         remove_unreachable_symbols(ir)
+        helper = (
+            select_hot_constant_argument_helper(ir)
+            if optimization_enabled("hot_constant_argument_inlining") else None
+        )
+        specialization = (deepcopy(ir), helper) if helper else None
         inline_single_call_functions(ir)
+        best, inline_trial = self._lower_after_inlining(frontend, ir)
+        return best, inline_trial, specialization
+
+    def _lower_after_inlining(self, frontend, ir):
         for function in ir.functions:
             verify(function)
             identify_direct_calls(function)
@@ -543,6 +562,14 @@ def _clean_loop_form(function):
     remove_dead_values(function)
     simplify_control_flow(function)
     verify(function)
+
+
+def _select_inline_trial(current, inline_trial, baseline_size, limit):
+    if inline_trial is not None:
+        candidate, benefit = inline_trial
+        if _fits_growth_budget(current, candidate, baseline_size, limit, benefit):
+            return candidate
+    return current
 
 
 def _fits_growth_budget(current, candidate, baseline_size, limit, benefit):

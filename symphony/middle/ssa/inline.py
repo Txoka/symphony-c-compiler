@@ -538,6 +538,51 @@ def select_repeated_inline_candidates(module):
     return result
 
 
+def select_hot_constant_argument_helper(module):
+    """Find a helper whose loop call sites expose distinct scalar constants."""
+    sites, edges = _call_sites(module)
+    observable = _observable_addresses(module)
+    tail_targets = {
+        item.extra for function in module.functions for item in function.instructions
+        if item.op == "direct_tailcall"
+    }
+    callers = {}
+    choices = []
+    for function in module.functions:
+        name = function.name
+        calls = sites[name]
+        if (not 2 <= len(calls) <= 8 or name in observable or name in tail_targets
+                or name == "_start" or len(function.instructions) > 160):
+            continue
+        caller = calls[0][0]
+        if (any(site[0] is not caller for site in calls)
+                or name == caller.name or _reaches(edges, name, caller.name)
+                or _reaches(edges, name, name)):
+            continue
+        if caller.name not in callers:
+            cfg = build_cfg(caller)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            depths = {block.label: sum(block.label in loop.blocks for loop in loops)
+                      for block in cfg.blocks}
+            constants = {item.dst: item.extra for item in caller.instructions if item.op == "const"}
+            callers[caller.name] = depths, constants
+        depths, constants = callers[caller.name]
+        signatures = {
+            tuple((index, constants[arg]) for index, arg in enumerate(item.args) if arg in constants)
+            for _, _, item in calls
+        }
+        if () in signatures or len(signatures) < 2:
+            continue
+        if any(depths[label] == 0 for _, label, _ in calls):
+            continue
+        saving = sum(2 * enabled("loop_depth_weight") ** depths[label] for _, label, _ in calls)
+        choices.append((-saving, len(function.instructions), name))
+    if choices:
+        saving, _, name = min(choices)
+        return name, -saving
+    return None
+
+
 def repeated_leaf_inline_saving(module, names):
     """Estimate call overhead removed by duplicating tiny straight-line leaves."""
     for function in module.functions:

@@ -169,7 +169,7 @@ The [optimization registry](symphony/middle/ssa/optimizations.py) defines the
 defaults and describes the settings. Python callers can pass an
 `optimizations={...}` mapping to `compile_source` or `compile_sources`.
 
-For example, `--opt max_growth_bytes=0` allows only loop and leaf inlining
+For example, `--opt max_growth_bytes=0` allows only loop and inlining
 alternatives that fit in the original linked size. The default growth limit is 10% of the
 original linked size. Set `max_growth_bytes` to apply a separate byte limit.
 When both limits apply, the smaller one wins. Use `-1` to disable either
