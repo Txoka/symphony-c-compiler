@@ -2,10 +2,11 @@
 
 from . import isa
 from .abi import ABI
-from .assembler import Assembler, BranchScratchConflict
+from .assembler import Assembler, BranchScratchConflict, ConditionalBranchRangeError
 from .assembly import render_assembly
 from .strict import decode_text, preserves_registers
 from .layout import backedge_layout
+from .regional import split_spill_ranges
 from .config import Image, Target
 from ...middle.analysis.cfg import build_cfg
 from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
@@ -16,7 +17,7 @@ from ...middle.ssa.allocate import (
     interference_graph,
     register_clobber_conflicts,
 )
-from ...middle.ssa.optimizations import enabled
+from ...middle.ssa.optimizations import enabled, optimization_settings
 
 
 STACK_GUARD_SCRATCH = isa.Register.R10
@@ -37,6 +38,7 @@ class Backend:
         self.a = Assembler(target)
         self.allow_scratch_reuse = allow_scratch_reuse
         self.frames = {}
+        self.regional_saving = 0
         self.private_id = 0
         self.needs_stack_overflow = False
         self.constant_pool = {}
@@ -1440,6 +1442,9 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
+        if self.temp_offsets and enabled("regional_spill_placement"):
+            f, frame, saving = split_spill_ranges(f, self.register_values, self.temp_offsets, frame)
+            self.regional_saving += saving
         self.leaf_scratch = (
             ABI.status_register if ABI.scratch_register in self.register_values.values()
             else ABI.scratch_register
@@ -2058,11 +2063,32 @@ class Backend:
         return image
 
 
-def generate(module, target=None):
-    target = target or Target()
+def _build(module, target):
+    backend = Backend(module, target)
     try:
-        return Backend(module, target).build()
+        image = backend.build()
     except BranchScratchConflict:
         # Only the final relaxed layout knows whether a conditional branch
         # needs to materialize its address while preserving flags.
-        return Backend(module, target, allow_scratch_reuse=False).build()
+        backend = Backend(module, target, allow_scratch_reuse=False)
+        image = backend.build()
+    return image, backend.regional_saving
+
+
+def generate(module, target=None):
+    target = target or Target()
+    try:
+        image, saving = _build(module, target)
+    except ConditionalBranchRangeError:
+        if not enabled("regional_spill_placement"):
+            raise
+        with optimization_settings({"regional_spill_placement": False}):
+            return _build(module, target)[0]
+    if not saving:
+        return image
+    with optimization_settings({"regional_spill_placement": False}):
+        try:
+            baseline, _ = _build(module, target)
+        except ConditionalBranchRangeError:
+            return image
+    return min((image, baseline), key=lambda candidate: len(candidate.binary))

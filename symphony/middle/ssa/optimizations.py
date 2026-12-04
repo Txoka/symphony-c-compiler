@@ -19,6 +19,7 @@ OPTIMIZATIONS = {
     # Optional loop and allocation alternatives share one linked-image budget.
     "early_trip_unrolling": True,
     "loop_induction_planning": True,
+    "regional_spill_placement": True,
     "max_growth_bytes": 128,
     "max_growth_percent": 3.0,
     # Minimum estimated instructions saved per extra linked byte.
