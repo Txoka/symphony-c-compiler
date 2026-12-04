@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
+from ..analysis.scalar_evolution import counted_range
 from ..ir import Instruction
 from ..model import UINT
 from .value_numbering import affine_word_values
@@ -71,49 +72,6 @@ def _little_endian_store(fn):
     return offsets == {0, 1, 2, 3}
 
 
-def _counted_ranges(cfg, defs):
-    """Prove unsigned induction ranges on the body side of a header test."""
-    ranges = {}
-    for loop in find_natural_loops(build_dominator_tree(cfg)):
-        header = cfg.by_label[loop.header]
-        test = header.terminator()
-        if (test is None or test.op != "cbranch_if" or test.extra[0] != ">="
-                or test.type.signed or test.type.size != 4
-                or cfg.label_blocks.get(test.extra[1], test.extra[1]) in loop.blocks):
-            continue
-        index, bound = test.args
-        phi = defs.get(index)
-        limit = _const(defs, bound)
-        if (phi is None or phi.op != "phi" or phi not in header.instructions
-                or limit is None or not 0 < limit <= 0xffffffff):
-            continue
-        entries = [v for name, v in phi.extra if name not in loop.blocks]
-        if len(entries) != 1:
-            continue
-        start = _const(defs, entries[0])
-        if start is None or not 0 <= start < limit:
-            continue
-        steps = set()
-        for name, value in phi.extra:
-            if name not in loop.blocks:
-                continue
-            update = defs.get(value)
-            if (update is None or update.op != "binary" or update.extra != "+"
-                    or update.type.size != 4 or update.args[0] != index):
-                break
-            steps.add(_const(defs, update.args[1]))
-        else:
-            if len(steps) != 1:
-                continue
-            step = steps.pop()
-            if step is None or step <= 0:
-                continue
-            last = start + (limit - start - 1) // step * step
-            if last + step <= 0xffffffff:
-                ranges[index] = loop.blocks - {header.label}, start, last, step
-    return ranges
-
-
 def _read_word(root, defs, users, locations, address):
     """Match an exclusive tree of four zero-extended byte loads."""
     leaves, members = {}, set()
@@ -162,7 +120,16 @@ def _native_buffers(fn, writers):
     affine, _, _ = affine_word_values(defs.get)
     representatives = {name: v for v, name in roots.items()}
     cfg = build_cfg(fn)
-    ranges = _counted_ranges(cfg, defs)
+    ranges = {}
+    for loop in find_natural_loops(build_dominator_tree(cfg)):
+        result = counted_range(cfg, loop, defs)
+        if result is None:
+            continue
+        index, proof = result
+        if (not defs[index].type.signed and defs[index].type.size == 4
+                and proof.max_iterations and proof.recurrence.step > 0):
+            step = proof.recurrence.step
+            ranges[index] = proof.body_blocks, proof.start, proof.exit_value - step, step
     locations, positions, users = {}, {}, defaultdict(set)
     for block in fn.blocks:
         for index, item in enumerate(block.instructions):

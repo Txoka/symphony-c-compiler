@@ -11,6 +11,7 @@ from unittest.mock import patch
 from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
+from symphony.middle.analysis.scalar_evolution import monotone_trip_count
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
 from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
@@ -78,6 +79,13 @@ class RoundTripTests(unittest.TestCase):
             exact_trip_count(0, 1, "<", 402, UINT, simulation_limit=32),
             None,
         )
+
+    def test_monotone_trip_count_requires_a_non_wrapping_exit(self):
+        self.assertEqual(monotone_trip_count(2, 3, "<=", 8, UINT), (2, 3, 11))
+        self.assertEqual(monotone_trip_count(5, -2, ">", -1, INT), (5, 3, -1))
+        self.assertEqual(monotone_trip_count(5, 1, "<", 3, UINT), (5, 0, 5))
+        self.assertIsNone(monotone_trip_count(0xfffffffe, 2, "<", 0xffffffff, UINT))
+        self.assertIsNone(monotone_trip_count(1, -2, ">=", 0, UINT))
 
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
         shallow = LoopTransformationCost(4, 1, 2, 2, 1)
