@@ -1697,8 +1697,8 @@ class Backend:
                 continue
             elif op == "unary":
                 result_register = self.register_values.get(i.dst, 1)
-                self.get(i.args[0], result_register)
                 if i.extra == "!":
+                    self.get(i.args[0], result_register)
                     # comparison() currently materializes its Boolean in r1.
                     if result_register != 1:
                         a.emit(isa.mov(1, result_register))
@@ -1706,11 +1706,16 @@ class Backend:
                     self.comparison("==", False)
                     result_register = 1
                 else:
+                    if enabled("direct_unary_operands"):
+                        source = self.operand_register(i.args[0], result_register)
+                    else:
+                        source = result_register
+                        self.get(i.args[0], source)
                     a.emit(isa.alu(
                         "sub" if i.extra == "-" else "nor",
                         result_register,
                         0,
-                        result_register,
+                        source,
                     ))
             elif op == "binary":
                 left, right = i.args
