@@ -22,6 +22,9 @@ OPTIMIZATIONS = {
     "loop_scalar_forwarding": True,
     # Redirect known incoming phi values directly to the consuming branch arm.
     "thread_predicate_edges": True,
+    # Maximum site groups offered to the shared growth scheduler for small
+    # non-leaf wrappers. Set to zero to disable these trials.
+    "forwarding_inline_trial_limit": 3,
     # Prefer hot functions below the absolute 16-bit branch-address boundary.
     "short_address_function_layout": True,
     # Optional loop and allocation alternatives share one linked-image budget.

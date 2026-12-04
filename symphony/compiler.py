@@ -55,7 +55,7 @@ from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
 from .middle.ssa.inline import (
-    hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
+    InlineSites, forwarding_inline_candidates, hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
     select_hot_constant_argument_helper,
     select_repeated_inline_candidates,
 )
@@ -578,6 +578,8 @@ class Compiler:
             offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
         if optimization_enabled("guard_partial_inlining"):
             offers.extend(guard_inline_candidates(ir))
+        if optimization_enabled("forwarding_inline_trial_limit"):
+            offers.extend(forwarding_inline_candidates(ir))
         specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)
@@ -873,7 +875,7 @@ class _GrowthChoice:
     benefit: int
     index: int
     plan: _LoopPlan | None = None
-    helper: str | None = None
+    helper: str | InlineSites | None = None
     post_plan: _LoopPlan | None = None
     exposed: tuple[_LoopPlan, ...] = ()
     repeated: tuple | None = None
@@ -930,9 +932,12 @@ def _exposed_loop_plans(before, after, helper):
     # Count only calls that dominate every backedge. Conditional calls
     # retain the inliner's ordinary estimate.
     sites = {}
+    chosen = set(helper.sites) if isinstance(helper, InlineSites) else None
     for fn in before.functions:
-        calls = {block.label: sum(2 + len(i.args) for i in block.instructions
-                                  if i.op == "direct_call" and i.extra == helper)
+        calls = {block.label: sum(2 + len(i.args) for pos, i in enumerate(block.instructions)
+                                  if i.op == "direct_call" and (
+                                      (fn.name, block.label, pos) in chosen if chosen is not None
+                                      else i.extra == helper))
                  for block in fn.blocks}
         calls = {label: cost for label, cost in calls.items() if cost}
         if calls:
