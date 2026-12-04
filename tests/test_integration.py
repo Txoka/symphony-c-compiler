@@ -16,7 +16,7 @@ from symphony.emulator import Machine as _Machine, native_available, native_run
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from symphony.benchmark_cases import CASES, CONTINUOUS_CASES, validate_cases
+from symphony.benchmark_cases import CONTINUOUS_CASES, validate_cases
 
 
 TEST_ISA = os.environ.get("SYMPHONY_TEST_ISA", "symphony")
@@ -30,13 +30,6 @@ TEST_PREAMBLE = """#include <stdio.h>
 class RepositoryCoverageTests(unittest.TestCase):
     def test_every_example_has_an_explicit_benchmark_case(self):
         validate_cases(ROOT / "examples")
-        self.assertEqual(
-            set(CASES),
-            {
-                path.relative_to(ROOT / "examples").as_posix()
-                for path in (ROOT / "examples").rglob("*.c")
-            },
-        )
         self.assertEqual(
             CONTINUOUS_CASES,
             {

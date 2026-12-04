@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from symphony.benchmark_cases import validate_cases
 from tools.benchmark_history import (
     SCHEMA_VERSION,
     compare_artifacts,
@@ -46,6 +47,19 @@ def artifact(measurement):
 
 
 class BenchmarkHistoryTests(unittest.TestCase):
+    def test_local_examples_enter_the_inventory_when_staged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            examples = root / "examples"
+            examples.mkdir()
+            (examples / "scratch.c").touch()
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            with patch("symphony.benchmark_cases.CASES", {}):
+                validate_cases(examples)
+                subprocess.run(["git", "add", "examples/scratch.c"], cwd=root, check=True)
+                with self.assertRaisesRegex(RuntimeError, r"missing: scratch\.c"):
+                    validate_cases(examples)
+
     def test_serialization_is_byte_stable_and_sorted(self):
         value = artifact({"status": "ok", "instructions": 10, "image_bytes": 8})
         self.assertEqual(deterministic_json(value), deterministic_json(dict(reversed(value.items()))))

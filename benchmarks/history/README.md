@@ -13,3 +13,5 @@ produce machine-readable absolute and percentage deltas plus status and output
 changes.
 
 Changing the inputs, termination mode or frame window is reported as a workload change. Instruction deltas require matching workloads.
+
+The maintained suite uses the example inventory. In a Git checkout, extra local C files enter the coverage check when staged.
