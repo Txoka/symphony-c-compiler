@@ -1584,6 +1584,16 @@ class EncodingTests(unittest.TestCase):
                 {**opts, "min_savings_per_byte": 1000},
             )
         )
+        for settings in (
+            {"max_growth_bytes": -1, "max_growth_percent": -1},
+            {"max_growth_bytes": 64, "max_growth_percent": -1},
+        ):
+            result = _compile_source(source, target=Target(), optimizations=settings)
+            self.assertEqual(result.image.binary, expanded.image.binary)
+        for setting in ("max_growth_bytes", "max_growth_percent"):
+            with self.assertRaisesRegex(ValueError, setting):
+                _compile_source(source, target=Target(), optimizations={setting: -2})
+
         steps = []
         tight_ram = _compile_source(source, target=Target(ram_size=64), optimizations=opts)
         for result in (expanded, default, byte_limit, percent_limit, savings_limit, tight_ram):

@@ -246,8 +246,7 @@ class Compiler:
         # no-growth unroller. Never compound percentage allowances between trials.
         best = self._lower(frontend, deepcopy(ir))
         baseline_size = len(best.image.binary)
-        limit = baseline_size + min(optimization_enabled("max_growth_bytes"),
-                                    int(baseline_size * optimization_enabled("max_growth_percent") / 100))
+        growth_limit = _growth_limit(baseline_size)
         accepted = set()
         for _, name, header, benefit in plans:
             trial = deepcopy(ir)
@@ -264,7 +263,8 @@ class Compiler:
                 continue
             size = len(candidate.image.binary)
             growth = max(0, size - len(best.image.binary))
-            if (size <= limit and candidate.image.binary != best.image.binary
+            if ((growth_limit is None or size - baseline_size <= growth_limit)
+                    and candidate.image.binary != best.image.binary
                     and benefit >= growth * optimization_enabled("min_savings_per_byte")):
                 best, accepted = candidate, selected
         return best
@@ -533,6 +533,18 @@ def _clean_loop_form(function):
     remove_dead_values(function)
     simplify_control_flow(function)
     verify(function)
+
+
+def _growth_limit(baseline_size):
+    byte_limit = optimization_enabled("max_growth_bytes")
+    percent = optimization_enabled("max_growth_percent")
+    limits = []
+    if byte_limit != -1:
+        limits.append(byte_limit)
+    if percent != -1:
+        numerator, denominator = percent.as_integer_ratio()
+        limits.append(baseline_size * numerator // (100 * denominator))
+    return min(limits, default=None)
 
 
 def _early_loop_plans(module):

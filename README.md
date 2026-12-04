@@ -170,8 +170,10 @@ defaults and describes the settings. Python callers can pass an
 `optimizations={...}` mapping to `compile_source` or `compile_sources`.
 
 For example, `--opt max_growth_bytes=0` allows only early loop alternatives
-that fit in the original linked size. By default, these alternatives can grow
-the linked image by at most 128 bytes or 3%, whichever is smaller.
+that fit in the original linked size. The default growth limit is 10% of the
+original linked size. Set `max_growth_bytes` to apply a separate byte limit.
+When both limits apply, the smaller one wins. Use `-1` to disable either
+limit independently, or set both to `-1` to remove the growth cap.
 `--opt min_savings_per_byte=0.1` requires one estimated dynamic instruction
 saved per ten extra linked bytes. This estimate guides selection. Emulator
 measurements are separate.

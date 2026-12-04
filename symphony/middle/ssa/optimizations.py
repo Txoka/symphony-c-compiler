@@ -23,8 +23,9 @@ OPTIMIZATIONS = {
 
     # Use an allocated input register directly for negation and bitwise NOT.
     "direct_unary_operands": True,
-    "max_growth_bytes": 128,
-    "max_growth_percent": 3.0,
+    # -1 disables that limit. When both limits apply, use the smaller one.
+    "max_growth_bytes": -1,
+    "max_growth_percent": 10.0,
     # Minimum estimated instructions saved per extra linked byte.
     "min_savings_per_byte": 0.1,
 
@@ -411,6 +412,8 @@ def checked_setting(name, value):
         value = kind(value)
     if type(value) not in ((int, float) if kind is float else (int,)):
         raise ValueError(f"{name} requires a {kind.__name__}")
+    if name in ("max_growth_bytes", "max_growth_percent") and value == -1:
+        return value
     minimum = int(name in ("inlining_register_budget", "loop_depth_weight",
                            "loop_fixed_point_iteration_limit"))
     if value < minimum or (kind is float and not isfinite(value)):
