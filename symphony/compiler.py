@@ -40,6 +40,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.loop_scalars import forward_loop_scalars
+from .middle.ssa.sink import sink_conditional_loads
 from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.reductions import fold_affine_reductions
@@ -1018,6 +1019,8 @@ def _finalize_module(module, target):
         if optimization_enabled("thread_predicate_edges"):
             while thread_predicate_edges(function):
                 _clean_loop_form(function)
+        if optimization_enabled("conditional_load_sinking") and sink_conditional_loads(function):
+            verify(function)
         if optimization_enabled("materialize_boolean_diamonds"):
             if materialize_boolean_diamonds(function):
                 propagate_global_copies(function)

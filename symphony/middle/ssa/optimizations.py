@@ -16,6 +16,8 @@ from math import isfinite
 
 
 OPTIMIZATIONS = {
+    # Delay conditional reads and their address calculations to first use.
+    "conditional_load_sinking": True,
     # Reuse proven reaching memory values through loop iterations.
     "loop_scalar_forwarding": True,
     # Redirect known incoming phi values directly to the consuming branch arm.
