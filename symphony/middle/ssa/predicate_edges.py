@@ -7,6 +7,29 @@ from ..ir import Instruction
 from .sccp import _fold_binary, _fold_unary, _normalize
 
 
+def _predicate_region(cfg, merge):
+    """Follow private continuations from a phi to the branch that tests it."""
+    block = merge
+    blocks = set()
+    body = []
+    while block.label not in blocks:
+        blocks.add(block.label)
+        edge = block.terminator()
+        items = block.instructions[:-1] if edge is not None else block.instructions
+        body.extend(item for item in items if item.op != "label")
+        if edge and edge.op in ("branch_if", "cbranch_if"):
+            return block, blocks, body
+        if len(block.successors) != 1 or (edge and edge.op != "jump"):
+            break
+        successor = cfg.by_label[block.successors[0]]
+        if successor.predecessors != [block.label] or any(
+            item.op == "phi" for item in successor.instructions
+        ):
+            break
+        block = successor
+    return None
+
+
 def thread_predicate_edges(function):
     cfg = build_cfg(function)
     uses = defaultdict(set)
@@ -19,19 +42,21 @@ def thread_predicate_edges(function):
             for value in operands:
                 uses[value].add(block.label)
 
-    for index, merge in enumerate(cfg.blocks[:-1]):
-        branch = merge.terminator()
-        if (len(merge.predecessors) < 2 or len(merge.successors) != 2
-                or branch is None or branch.op not in ("branch_if", "cbranch_if")):
+    for merge in cfg.blocks:
+        if len(merge.predecessors) < 2 or not any(i.op == "phi" for i in merge.instructions):
             continue
-        body = [i for i in merge.instructions[:-1] if i.op != "label"]
-        if not any(i.op == "phi" for i in body):
+        region = _predicate_region(cfg, merge)
+        if region is None:
             continue
+        exit_block, labels, body = region
+        if len(exit_block.successors) != 2:
+            continue
+        branch = exit_block.terminator()
         if any(i.op not in ("phi", "copy", "cast", "const", "unary", "binary")
-               or uses[i.dst] - {merge.label} for i in body):
+               or uses[i.dst] - labels for i in body):
             continue
         taken = cfg.label_blocks.get(branch.extra[1], branch.extra[1])
-        fallthrough = cfg.blocks[index + 1].label
+        fallthrough = next(label for label in exit_block.successors if label != taken)
         changed = False
         for label in merge.predecessors:
             pred = cfg.by_label[label]
@@ -66,7 +91,7 @@ def thread_predicate_edges(function):
             if condition is None:
                 continue
             target = taken if condition else fallthrough
-            if target in (label, merge.label):
+            if target == label or target in labels:
                 continue
             if edge is None:
                 pred.instructions.append(Instruction("jump", extra=target))
@@ -77,7 +102,7 @@ def thread_predicate_edges(function):
                     item.extra = tuple(pair for pair in item.extra if pair[0] != label)
             for item in cfg.by_label[target].instructions:
                 if item.op == "phi":
-                    item.extra += ((label, dict(item.extra)[merge.label]),)
+                    item.extra += ((label, dict(item.extra)[exit_block.label]),)
             changed = True
         if changed:
             prune_unreachable_blocks(function)
