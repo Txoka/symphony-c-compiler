@@ -11,7 +11,12 @@ def compilation(size):
 
 
 class GrowthSchedulerTests(unittest.TestCase):
-    def test_inlining_offers_compete_without_unroll_candidates(self):
+    def test_growth_search_with_only_inlining_offers(self):
+        for bounded in (True, False):
+            with self.subTest(bounded=bounded):
+                self.check_inline_offers(bounded)
+
+    def check_inline_offers(self, bounded):
         compiler = Compiler.__new__(Compiler)
         baseline = compilation(100)
         first = compilation(110)
@@ -26,7 +31,7 @@ class GrowthSchedulerTests(unittest.TestCase):
                     ("first", "denser"): compilation(115)}[tuple(trial)], None
 
         with (
-            optimization_settings({"growth_order": "benefit-per-byte"}),
+            optimization_settings({"growth_order": "benefit-per-byte", "bounded_growth_search": bounded}),
             patch("symphony.compiler.inline_growth_choices", side_effect=inline),
             patch("symphony.compiler.inline_single_call_functions"),
             patch("symphony.compiler._exposed_loop_plans", return_value=[]),
@@ -37,4 +42,4 @@ class GrowthSchedulerTests(unittest.TestCase):
                 ([], [("first", 12), ("denser", 9)]), 100, 14,
             )
 
-        self.assertIs(actual, denser)
+        self.assertIs(actual, first if bounded else denser)

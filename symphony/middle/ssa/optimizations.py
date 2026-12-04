@@ -50,6 +50,9 @@ OPTIMIZATIONS = {
     "max_growth_percent": 10.0,
     # Priority for transformations sharing the linked growth budget.
     "growth_order": "benefit-per-byte",
+    # When a single growth family is viable, cap additional trials.
+    # Disable to rank all viable candidates on every step.
+    "bounded_growth_search": True,
     # Price partial inlining of cheap parameter guards in the shared budget.
     "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.

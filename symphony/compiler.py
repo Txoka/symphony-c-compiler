@@ -282,12 +282,24 @@ class Compiler:
         # Each family yields its next feasible alternative from the same linked
         # image. Rebuild the surviving alternative after a choice changes the IR.
         policy = optimization_enabled("growth_order")
+        bounded = optimization_enabled("bounded_growth_search")
         selected_loops = []
         selected_helpers = []
         post_inline_loops = []
         exposed_plans = []
         use_repeated = False
         loop_start = inline_start = 0
+        extra_trial_available = True
+        probing = False
+
+        def can_lower():
+            nonlocal extra_trial_available
+            if not probing:
+                return True
+            if not extra_trial_available:
+                return False
+            extra_trial_available = False
+            return True
 
         def emit_helpers(snapshot, names, post_loops):
             trial = deepcopy(snapshot)
@@ -306,6 +318,8 @@ class Compiler:
                 if not _apply_loop_plans(trial, [*selected_loops, plan]):
                     continue
                 try:
+                    if not can_lower():
+                        return
                     candidate, alternative, offers = self._lower(frontend, trial)
                     if selected_helpers:
                         if not offers or not set(selected_helpers) <= {n for n, _ in offers[1]}:
@@ -328,6 +342,8 @@ class Compiler:
                 if plan in post_inline_loops:
                     continue
                 try:
+                    if not can_lower():
+                        return
                     emitted = emit_helpers(specialization[0], selected_helpers,
                                            [*post_inline_loops, plan])
                 except (ConditionalBranchRangeError, ImageCapacityError):
@@ -367,6 +383,8 @@ class Compiler:
                         continue
                     inline_single_call_functions(variant)
                     try:
+                        if not can_lower():
+                            break
                         candidate, alternative = self._lower_after_inlining(frontend, variant)
                     except (ConditionalBranchRangeError, ImageCapacityError):
                         continue
@@ -384,26 +402,43 @@ class Compiler:
                     yield max(options, key=lambda c: c.priority(best))
 
         while True:
+            probing = False
+            competing = False
             if policy == "unroll-first":
                 choice = next(loop_choices(), None) or next(inline_choices(), None)
             elif policy == "inline-first":
                 choice = next(inline_choices(), None) or next(loop_choices(), None)
             else:
-                remaining = None if limit is None else baseline + limit - len(best.image.binary)
-                choice = _choose_growth(chain(loop_choices(), inline_choices()), best, remaining)
+                loops, helpers = loop_choices(), inline_choices()
+                loop, helper = next(loops, None), next(helpers, None)
+                competing = bool(not bounded or (loop is not None and helper is not None))
+                if competing:
+                    remaining = None if limit is None else baseline + limit - len(best.image.binary)
+                    choice = _choose_growth(chain((c for c in (loop, helper) if c is not None), loops, helpers),
+                                            best, remaining)
+                else:
+                    choice = loop or helper
+                    if choice is not None and extra_trial_available:
+                        probing = True
+                        extra = next(loops if loop is not None else helpers, None)
+                        if (extra is not None and extra.benefit >= choice.benefit
+                                and len(extra.candidate.image.binary) <= len(choice.candidate.image.binary)):
+                            choice = extra
+                            competing = True
+                        probing = False
             if choice is None:
                 return best
             best = choice.candidate
             if choice.plan is not None:
                 selected_loops.append(choice.plan)
-                loop_start = 0 if policy == "benefit-per-byte" else choice.index + 1
+                loop_start = 0 if competing else choice.index + 1
                 repeated, specialization = choice.repeated, choice.specialization
                 inline_start = 0
             elif choice.post_plan and not choice.helper:
                 post_inline_loops.append(choice.post_plan)
                 use_repeated = choice.use_repeated
             else:
-                inline_start = 0 if policy == "benefit-per-byte" else choice.index + 1
+                inline_start = 0 if competing else choice.index + 1
                 use_repeated = choice.use_repeated
                 if choice.helper:
                     repeated = None
