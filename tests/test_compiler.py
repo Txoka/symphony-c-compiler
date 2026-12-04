@@ -1731,6 +1731,38 @@ class EncodingTests(unittest.TestCase):
         self.assertGreater(len(speed.image.binary), len(guarded.image.binary))
         self.assertLess(execute(speed)[2], execute(guarded)[2])
 
+    def test_hot_predicate_in_wrapper_respects_linked_growth_limits(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            static int next(unsigned x) { return match(x) || x == 46; }
+            int main(void) {
+                unsigned x = input();
+                int n = match(x) + match(x + 4u) + match(x + 8u);
+                while (x) { n += next(x); x = input(); }
+                return n;
+            }
+        """
+        def build(**options):
+            return _compile_source(source, target=Target(), optimizations=options).image
+
+        baseline = build(hot_predicate_inlining=False)
+        expanded = build(max_growth_percent=100)
+        self.assertGreater(len(expanded.binary), len(baseline.binary))
+        for options in ({}, {"max_growth_percent": 0},
+                        {"max_growth_percent": 100, "max_growth_bytes": 0},
+                        {"max_growth_percent": 100, "min_savings_per_byte": 1000}):
+            with self.subTest(options=options):
+                self.assertEqual(build(**options).binary, baseline.binary)
+        steps = []
+        for image in (baseline, expanded):
+            machine = Machine(image.binary, inputs=(65, 46, 5, 97, 0))
+            self.assertEqual(machine.run(image.symbols["_halt"]), 6)
+            steps.append(machine.steps)
+        self.assertLess(steps[1], steps[0])
+
     def test_early_unrolling_arguments_bound_linked_size(self):
         source = (
             "#include <symphony.h>\n"
