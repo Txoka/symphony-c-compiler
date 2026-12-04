@@ -47,6 +47,7 @@ from symphony.middle.ssa import (
     lower_self_tail_calls_to_loops,
     pair_unsigned_divmod,
 )
+from symphony.middle.ssa.induction_planner import carry_constant_products
 from symphony.middle.ssa.induction import scale_bounded_inductions
 from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.middle.ssa.destruct import _sequentialize
@@ -397,6 +398,37 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(next(item for item in header.instructions if item.dst == 4).op, "copy")
         derived_phi = next(item for item in phis if item.dst != 3)
         self.assertEqual({label for label, _ in derived_phi.extra}, {"entry", "latch"})
+
+    def test_shared_stride_crosses_word_reinterpretations_only(self):
+        for cast_type in (UINT, CHAR):
+            with self.subTest(cast_type=cast_type):
+                first = Instruction("binary", 5, (4, 1), UINT, "*")
+                second = Instruction("binary", 6, (1, 4), UINT, "*")
+                function = FunctionIR("stride", [], [], [
+                    BasicBlock("entry", [Instruction("const", 0, (), INT, 7),
+                                         Instruction("const", 1, (), UINT, 13),
+                                         Instruction("const", 2, (), INT, 3),
+                                         Instruction("jump", extra="header")]),
+                    BasicBlock("header", [
+                        Instruction("phi", 3, (), INT, (("entry", 0), ("latch", 7))),
+                        Instruction("cast", 4, (3,), cast_type), first, second,
+                        Instruction("branch_if", None, (3,), INT, (False, "exit")),
+                    ]),
+                    BasicBlock("latch", [Instruction("binary", 7, (3, 2), INT, "-"),
+                                         Instruction("jump", extra="header")]),
+                    BasicBlock("exit", [Instruction("return", None, (6,), UINT)]),
+                ], 8)
+                carry_constant_products(function)
+                verify(function)
+                if cast_type == CHAR:
+                    self.assertEqual([first.extra, second.extra], ["*", "*"])
+                else:
+                    self.assertEqual((first.op, second.op), ("copy", "copy"))
+                    self.assertEqual(first.args, second.args)
+                    latch = function.blocks[2].instructions
+                    self.assertTrue(any(i.op == "const" and i.extra == 39 for i in latch))
+                    self.assertTrue(any(i.op == "binary" and i.extra == "-"
+                                        and i.args[0] == first.args[0] for i in latch))
 
     def test_induction_recurrence_preserves_addition_of_negative_step(self):
         function = FunctionIR(

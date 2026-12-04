@@ -44,7 +44,7 @@ from .middle.ssa.reductions import fold_affine_reductions
 from .middle.ssa.private_endian import normalize_private_endian_buffers
 from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
-from .middle.ssa.induction_planner import plan_inductions
+from .middle.ssa.induction_planner import carry_constant_products, plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import MemoryLocations, summarize_effects
@@ -418,6 +418,8 @@ class Compiler:
 
     def _lower(self, frontend, ir):
         for function in ir.functions:
+            if optimization_enabled("constant_stride_recurrences"):
+                carry_constant_products(function)
             reduce_strength(function)
             verify(function)
             hoist_loop_invariants(

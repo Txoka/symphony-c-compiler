@@ -14,7 +14,7 @@ from .induction import (
 from .optimizations import enabled
 
 
-def _carry_scaled_index(function, header_label):
+def _carry_scaled_index(function, header_label, *, products=False):
     """Reuse a scaled induction on every edge, including unbounded loops."""
     cfg = build_cfg(function)
     loop = next(loop for loop in find_natural_loops(build_dominator_tree(cfg))
@@ -31,9 +31,28 @@ def _carry_scaled_index(function, header_label):
         if block.label not in loop.blocks:
             continue
         for item in block.instructions:
-            if (item.op == "binary" and item.extra == "<<" and item.type.integer
-                    and item.type.size == 4 and 0 < constants.get(item.args[1], 0) < 32):
-                scales.setdefault((item.args[0], constants[item.args[1]], item.type), []).append(item)
+            if item.op != "binary" or not item.type.integer or item.type.size != 4:
+                continue
+            index, amount = item.args
+            if products and item.extra == "*":
+                if amount not in constants:
+                    index, amount = amount, index
+                factor = constants.get(amount)
+                if factor is None or abs(factor) <= 1 or abs(factor).bit_count() == 1:
+                    continue
+                # Reinterpretations of a machine word preserve modular recurrences.
+                if not definitions[index].type.integer or definitions[index].type.size != 4:
+                    continue
+                while definitions[index].op in ("cast", "copy"):
+                    source = definitions[index].args[0]
+                    if not definitions[source].type.integer or definitions[source].type.size != 4:
+                        break
+                    index = source
+            elif not products and item.extra == "<<" and 0 < constants.get(amount, 0) < 32:
+                factor = 1 << constants[amount]
+            else:
+                continue
+            scales.setdefault((index, factor, item.type), []).append(item)
 
     def fresh(op, args, type_, extra):
         value = function.values
@@ -41,9 +60,9 @@ def _carry_scaled_index(function, header_label):
         return Instruction(op, value, args, type_, extra)
 
     changed = False
-    for (index, shift, type_), uses in scales.items():
+    for (index, factor, type_), uses in scales.items():
         phi = definitions[index]
-        if (len(uses) < 2 or phi.op != "phi" or phi.type != type_
+        if (len(uses) < 2 or phi.op != "phi" or not phi.type.integer or phi.type.size != type_.size
                 or not any(item is phi for item in header.instructions)):
             continue
         incoming = dict(phi.extra)
@@ -54,17 +73,25 @@ def _carry_scaled_index(function, header_label):
             label: _step_from(definitions.get(incoming.get(label)), index, constants, lambda v: v)
             for label in header.predecessors if label in loop.blocks
         }
-        if not updates or any(step is None for step in updates.values()):
+        if (not updates or any(step is None for step in updates.values())
+                or any(definitions[incoming[label]].type.size != phi.type.size for label in updates)):
             continue
 
-        amount = fresh("const", (), type_, shift)
-        initial = fresh("binary", (incoming[entry], amount.dst), type_, "<<")
-        _insert_before_terminator(cfg.by_label[entry], [amount, initial])
+        setup = []
+        start = incoming[entry]
+        if phi.type != type_:
+            cast = fresh("cast", (start,), type_, None)
+            setup.append(cast)
+            start = cast.dst
+        operation, scale = ("*", factor) if products else ("<<", factor.bit_length() - 1)
+        amount = fresh("const", (), type_, scale)
+        initial = fresh("binary", (start, amount.dst), type_, operation)
+        _insert_before_terminator(cfg.by_label[entry], [*setup, amount, initial])
         carried = fresh("phi", (), type_, ())
         operands = [(entry, initial.dst)]
         for label, (operator, step) in sorted(updates.items()):
             # Multiplication by the scale distributes over target-width add/sub.
-            stride = (constants[step] << shift) & 0xffffffff
+            stride = (constants[step] * factor) & 0xffffffff
             if type_.signed and stride >= 1 << 31:
                 stride -= 1 << 32
             constant = fresh("const", (), type_, stride)
@@ -79,6 +106,16 @@ def _carry_scaled_index(function, header_label):
     if changed:
         function.blocks = cfg.blocks
     return changed
+
+
+def carry_constant_products(function):
+    """Keep shared scaled indices before scalar lowering expands multiplication."""
+    if sum(i.op == "binary" and i.extra == "*" for i in function.instructions) < 2:
+        return
+    cfg = build_cfg(function)
+    loops = find_natural_loops(build_dominator_tree(cfg))
+    for loop in sorted(loops, key=lambda item: (len(item.blocks), item.header)):
+        _carry_scaled_index(function, loop.header, products=True)
 
 
 def _cost(function, loop, weight):
