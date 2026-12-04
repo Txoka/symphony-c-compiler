@@ -19,7 +19,7 @@ A void callee, or a call whose result is unused, needs no such phi.
 """
 
 from collections import defaultdict, deque
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..ir import BasicBlock, Instruction
 from ..analysis.cfg import prune_unreachable_blocks
@@ -432,7 +432,7 @@ def _inline_one_call(
     return cloned_blocks, continuation_node
 
 
-def _settle(function, candidates, edges, inline_id):
+def _settle(function, candidates, edges, inline_id, *, selected=None):
     """Inline every candidate call inside ``function`` until none remain,
     returning the next unused ``inline_id``. A lexical worklist and temporary
     linked block sequence make call selection and splicing independent of the
@@ -462,6 +462,7 @@ def _settle(function, candidates, edges, inline_id):
                 instruction.op == "direct_call"
                 and instruction.extra in active_candidates
                 and active_candidates[instruction.extra] is not function
+                and (selected is None or id(instruction) in selected)
             ):
                 worklist.append((instruction, reference))
     while worklist:
@@ -482,6 +483,8 @@ def _settle(function, candidates, edges, inline_id):
         # Queued calls from the split source block follow the call and now
         # reside in the continuation.  A cloned callee precedes them.
         reference[0] = continuation_node
+        if selected is not None:
+            continue
         cloned_calls = []
         for index, block in enumerate(cloned_blocks):
             block_reference = reference if index == len(cloned_blocks) - 1 else [_BlockNode(block)]
@@ -503,6 +506,119 @@ def _settle(function, candidates, edges, inline_id):
         function.blocks.append(head.block)
         head = head.next
     return inline_id
+
+
+@dataclass(frozen=True)
+class InlineSites:
+    # Coordinates are in the frozen IR used for each linked growth trial.
+    callee: str
+    sites: tuple[tuple[str, str, int], ...]
+
+
+def inline_call_sites(module, plans):
+    if not plans:
+        return
+    functions = {fn.name: fn for fn in module.functions}
+    _, edges = _call_sites(module)
+    selected = defaultdict(set)
+    children = defaultdict(dict)
+    for plan in plans:
+        for caller, label, position in plan.sites:
+            fn = functions[caller]
+            block = next(b for b in fn.blocks if b.label == label)
+            item = block.instructions[position]
+            assert item.op == "direct_call" and item.extra == plan.callee
+            selected[caller].add(id(item))
+            children[caller][plan.callee] = functions[plan.callee]
+
+    # Apply inner sites before copying their caller into an outer site.
+    settled = set()
+
+    def visit(name):
+        if name in settled or name not in children:
+            return
+        settled.add(name)
+        for child in children[name]:
+            visit(child)
+        module._inline_serial = _settle(
+            functions[name], children[name], edges, getattr(module, "_inline_serial", 0),
+            selected=selected[name],
+        )
+
+    for name in children:
+        visit(name)
+
+
+def forwarding_inline_candidates(module):
+    """Rank small straight-line wrappers by the call boundaries they create."""
+    sites, edges = _call_sites(module)
+    weight = enabled("loop_depth_weight")
+    depth = {}
+
+    def site_weight(caller, label):
+        if caller.name not in depth:
+            loops = find_natural_loops(build_dominator_tree(build_cfg(caller)))
+            depth[caller.name] = {b.label: weight ** sum(b.label in loop.blocks for loop in loops)
+                                  for b in caller.blocks}
+        return depth[caller.name][label]
+
+    def incoming_weight(caller):
+        return max(1, sum(site_weight(parent, block)
+                          for parent, block, _ in sites[caller.name] if parent is not caller))
+
+    observable = _observable_addresses(module)
+    tail_targets = {i.extra for f in module.functions for i in f.instructions
+                    if i.op == "direct_tailcall"}
+    ranked = []
+    for fn in module.functions:
+        calls = sites[fn.name]
+        if len(calls) < 2 or len(fn.blocks) != 1:
+            continue
+        body = [i for i in fn.instructions if i.op not in ("label", "param", "const", "return")]
+        nested = [i for i in body if i.op == "direct_call"]
+        if len(nested) < 2 or len(body) > 12 or any(
+            i.op not in ("direct_call", "binary", "unary", "copy", "cast") for i in body
+        ) or _reaches(edges, fn.name, fn.name):
+            continue
+        # Values shared across calls would otherwise need a preserved register
+        # or spill across the ABI boundary inside this wrapper.
+        carried = sum(len(set(call.args) & set(later.args))
+                      for call, later in zip(nested, nested[1:]))
+        overhead = 2 + len(fn.params) + 2 * carried
+        candidates = []
+        for caller, label, item in calls:
+            if _reaches(edges, fn.name, caller.name):
+                continue
+            block = next(b for b in caller.blocks if b.label == label)
+            position = next(i for i, ins in enumerate(block.instructions) if ins is item)
+            benefit = overhead * site_weight(caller, label) * incoming_weight(caller)
+            candidates.append((benefit, (caller.name, label, position)))
+        if not candidates:
+            continue
+        # A private body can disappear when all its incoming calls are
+        # selected. Compare its operation count to the argument moves, link
+        # and transfer at each call. The scheduler prices the emitted image.
+        if (fn.name != "_start" and fn.name not in observable and fn.name not in tail_targets
+                and len(candidates) == len(calls) and len(body) <= 2 + len(fn.params)):
+            benefit = sum(cost for cost, _ in candidates)
+            duplication = len(body) * (len(candidates) - 1)
+            plan = InlineSites(fn.name, tuple(site for _, site in candidates))
+            ranked.append((benefit / duplication, benefit, plan))
+            continue
+        # Keep sites with comparable estimated frequency together. A second
+        # tier can still be selected if linked growth and the budget permit.
+        peak = max(cost for cost, _ in candidates)
+        for hot in (True, False):
+            tier = [(cost, site) for cost, site in candidates if (cost * weight >= peak) == hot]
+            if tier:
+                benefit = sum(cost for cost, _ in tier)
+                plan = InlineSites(fn.name, tuple(site for _, site in tier))
+                rank = benefit / (len(body) * len(tier))
+                ranked.append((rank, benefit, plan))
+    # Bound the number of full back-end trials. Distinct plans may compose
+    # across a chain and share the scheduler's linked-image growth budget.
+    ranked.sort(key=lambda r: (-r[0], -r[1], r[2].callee))
+    return [(plan, benefit) for _, benefit, plan in ranked[:enabled("forwarding_inline_trial_limit")]]
 
 
 def select_repeated_inline_candidates(module):

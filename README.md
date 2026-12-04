@@ -186,6 +186,11 @@ loop that contained the call. The combined image must fit the same budget.
 Use `growth_order=unroll-first` or `growth_order=inline-first` with `--opt`
 to compare fixed priorities.
 
+For small helpers that call other functions, the inliner groups call sites by
+estimated frequency. It also considers integrating all calls when doing so can
+remove a private helper. `--opt forwarding_inline_trial_limit=3` controls how
+many groups enter the growth scheduler. Set it to zero to disable these trials.
+
 ## Supported language
 
 The complete support matrix, known limitations, and Symphony-family built-ins
