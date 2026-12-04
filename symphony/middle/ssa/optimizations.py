@@ -382,7 +382,7 @@ OPTIMIZATIONS = {
 
     # Trial small leaves called from loops within the shared linked-size budget.
     "hot_predicate_inlining": True,
-    "hot_memory_leaf_inlining": False,
+    "hot_memory_leaf_inlining": True,
     "unsigned_carry_combining": True,
     "known_trip_full_unrolling": True,
 
