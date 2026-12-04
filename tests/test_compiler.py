@@ -1338,6 +1338,20 @@ class EncodingTests(unittest.TestCase):
             self.assertEqual(execute(optimized, inputs), expected)
         self.assertLess(len(optimized.image.binary), len(unoptimized.image.binary))
 
+    def test_paired_divmod_keeps_operands_from_different_array_elements(self):
+        run("""
+            int main(void) {
+                unsigned int values[2];
+                unsigned int first = input();
+                unsigned int second = input();
+                unsigned int divisor = input();
+                values[0] = first;
+                values[1] = second;
+                unsigned int remainder = values[0] % divisor;
+                return remainder + values[1] / divisor;
+            }
+        """, expected=10, inputs=(20, 34, 7))
+
     def test_paired_divmod_example_runs_one_software_division(self):
         source = (ROOT / "examples" / "divmod_pair.c").read_text()
         old = OPTIMIZATIONS["paired_divmod"]
