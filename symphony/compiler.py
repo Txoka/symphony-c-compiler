@@ -38,6 +38,10 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.optimizations import optimization_settings
+from .middle.ssa.unroll import unroll_one_loop
+from .middle.analysis.cfg import build_cfg
+from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import inline_selected_functions, select_repeated_inline_candidates
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
@@ -190,7 +194,8 @@ class Compilation:
 
 
 class Compiler:
-    def __init__(self, frontend: SourceFrontend, target=None):
+    def __init__(self, frontend: SourceFrontend, target=None, *, optimizations=None):
+        self.optimizations = dict(optimizations or {})
         self.frontend = frontend
         self.target = target or Target()
 
@@ -204,6 +209,10 @@ class Compiler:
         return self.finish(self.frontend.lower_project(sources))
 
     def finish(self, frontend) -> Compilation:
+        with optimization_settings(self.optimizations):
+            return self._optimize(frontend)
+
+    def _optimize(self, frontend):
         ir = frontend.ir
         for function in ir.functions:
             # Required legalization, not optimization: these intrinsics have
@@ -225,6 +234,41 @@ class Compiler:
             verify(function)
             propagate_global_copies(function)
             verify(function)
+        plans = []
+        if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
+            plans = _early_loop_plans(ir)
+        if not plans:
+            return self._lower(frontend, ir)
+
+        # The immutable reference is the normal pipeline, including its late
+        # no-growth unroller. Never compound percentage allowances between trials.
+        best = self._lower(frontend, deepcopy(ir))
+        baseline_size = len(best.image.binary)
+        limit = baseline_size + min(optimization_enabled("max_growth_bytes"),
+                                    int(baseline_size * optimization_enabled("max_growth_percent") / 100))
+        accepted = set()
+        for _, name, header, benefit in plans:
+            trial = deepcopy(ir)
+            selected = accepted | {(name, header)}
+            for function in trial.functions:
+                for block in list(function.blocks):
+                    if (function.name, block.label) in selected:
+                        if unroll_one_loop(function, header=block.label) is not None:
+                            _clean_loop_form(function)
+            try:
+                candidate = self._lower(frontend, trial)
+            except ConditionalBranchRangeError:
+                # A legal larger form can put a conditional target out of reach.
+                continue
+            size = len(candidate.image.binary)
+            growth = max(0, size - len(best.image.binary))
+            if (size <= limit and candidate.image.binary != best.image.binary
+                    and benefit >= growth * optimization_enabled("min_savings_per_byte")):
+                best, accepted = candidate, selected
+        return best
+
+    def _lower(self, frontend, ir):
+        for function in ir.functions:
             reduce_strength(function)
             verify(function)
             hoist_loop_invariants(
@@ -458,14 +502,45 @@ class Compiler:
         )
 
 
-def compile_source(source, filename="<input>", target=None):
-    return Compiler(CFrontend(), target).compile(source, filename)
+def compile_source(source, filename="<input>", target=None, *, optimizations=None):
+    return Compiler(CFrontend(), target, optimizations=optimizations).compile(source, filename)
 
 
-def compile_sources(sources, target=None, include_dirs=(), defines=()):
+def compile_sources(sources, target=None, include_dirs=(), defines=(), *, optimizations=None):
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
-    return Compiler(frontend, target).compile_project(sources)
+    return Compiler(frontend, target, optimizations=optimizations).compile_project(sources)
+
+
+def _clean_loop_form(function):
+    sparse_conditional_constant_propagation(function)
+    propagate_global_copies(function)
+    remove_dead_values(function)
+    simplify_control_flow(function)
+    verify(function)
+
+
+def _early_loop_plans(module):
+    plans = []
+    for function in module.functions:
+        cfg = build_cfg(function)
+        loops = find_natural_loops(build_dominator_tree(cfg))
+        for loop in loops:
+            # Trial only original innermost loops, so nested expansion cannot
+            # multiply the amount of IR constructed before the size check.
+            if any(inner.blocks < loop.blocks for inner in loops):
+                continue
+            trial = deepcopy(function)
+            trips = unroll_one_loop(trial, header=loop.header)
+            if trips is None or trips < 2:
+                continue
+            _clean_loop_form(trial)
+            # A counted iteration has an update, comparison and branch.
+            # Charge cloned work in the ranking; acceptance uses linked bytes.
+            benefit = 3 * trips
+            extra = max(1, len(trial.instructions) - len(function.instructions))
+            plans.append((-benefit / extra, function.name, loop.header, benefit))
+    return sorted(plans)
 
 
 def _cleanup_specialized_module(module):

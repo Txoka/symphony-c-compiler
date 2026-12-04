@@ -10,7 +10,19 @@ verification and destruction, intrinsic lowering, and target legalization
 cannot be disabled through this registry.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from math import isfinite
+
+
 OPTIMIZATIONS = {
+    # Optional loop and allocation alternatives share one linked-image budget.
+    "early_trip_unrolling": True,
+    "max_growth_bytes": 128,
+    "max_growth_percent": 3.0,
+    # Minimum estimated instructions saved per extra linked byte.
+    "min_savings_per_byte": 0.1,
+
     # Keep a call result eligible for volatile registers at its definition.
     "accurate_call_result_liveness": True,
 
@@ -372,6 +384,41 @@ OPTIMIZATIONS = {
 }
 
 
+_overrides = ContextVar("optimization_overrides", default={})
+
+
 def enabled(name):
-    """Return a boolean toggle or numeric slider value from the registry."""
-    return OPTIMIZATIONS[name]
+    overrides = _overrides.get()
+    return overrides[name] if name in overrides else OPTIMIZATIONS[name]
+
+
+def checked_setting(name, value):
+    if name not in OPTIMIZATIONS:
+        raise ValueError(f"unknown optimization {name!r}")
+    kind = type(OPTIMIZATIONS[name])
+    if kind is bool:
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        if type(value) is bool:
+            return value
+        raise ValueError(f"{name} requires true or false")
+    if isinstance(value, str):
+        value = kind(value)
+    if type(value) not in ((int, float) if kind is float else (int,)):
+        raise ValueError(f"{name} requires a {kind.__name__}")
+    minimum = int(name in ("inlining_register_budget", "loop_depth_weight",
+                           "loop_fixed_point_iteration_limit"))
+    if value < minimum or (kind is float and not isfinite(value)):
+        raise ValueError(f"{name} must be finite and at least {minimum}")
+    return value
+
+
+@contextmanager
+def optimization_settings(settings):
+    """Nest overrides without changing defaults or other compilations."""
+    values = {name: checked_setting(name, value) for name, value in settings.items()}
+    token = _overrides.set({**_overrides.get(), **values})
+    try:
+        yield
+    finally:
+        _overrides.reset(token)

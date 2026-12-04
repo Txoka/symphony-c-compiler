@@ -13,12 +13,14 @@ UNKNOWN = object()
 def unroll_known_trip_loops(function, iteration_limit=4):
     """Fully unroll statically traced loops with at most ``iteration_limit`` trips."""
     changed = False
-    while _unroll_one(function, iteration_limit):
+    while unroll_one_loop(function, iteration_limit) is not None:
         changed = True
     return changed
 
 
-def _unroll_one(function, iteration_limit):
+def unroll_one_loop(function, iteration_limit=4, *, header=None):
+    """Expand one proven loop and return its trip count, or None."""
+    requested_header = header
     cfg = build_cfg(function)
     loops = sorted(
         find_natural_loops(build_dominator_tree(cfg)), key=lambda loop: len(loop.blocks)
@@ -38,6 +40,8 @@ def _unroll_one(function, iteration_limit):
 
     for loop in loops:
         header_label = loop.header
+        if requested_header is not None and requested_header != header_label:
+            continue
         header = cfg.by_label[header_label]
         outside = [value for value in header.predecessors if value not in loop.blocks]
         exits = {
@@ -76,7 +80,7 @@ def _unroll_one(function, iteration_limit):
             if plan is not None and _clone_loop_cfg(
                 function, cfg, loop, phis, preheader, plan, definitions
             ):
-                return True
+                return plan[0]
             continue
         traces, exit_trace, exit_source, exit_label = trace_result
 
@@ -193,8 +197,8 @@ def _unroll_one(function, iteration_limit):
                 items.append(Instruction(item.op, item.dst, args, item.type, extra))
             surviving.append(BasicBlock(block.label, items))
         function.blocks = surviving
-        return True
-    return False
+        return len(traces)
+    return None
 
 
 def _fixed_trip_plan(cfg, loop, phis, preheader, definitions, def_block, limit):
