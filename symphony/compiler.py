@@ -39,6 +39,7 @@ from .middle.ssa import (
     remove_unused_stack_initialization,
 )
 from .middle.ssa.optimizations import optimization_settings
+from .middle.ssa.reductions import fold_affine_reductions
 from .middle.ssa.private_endian import normalize_private_endian_buffers
 from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
@@ -366,6 +367,29 @@ class Compiler:
                 verify(function)
                 simplify_control_flow(function)
                 verify(function)
+        reduced = None
+        if optimization_enabled("closed_form_affine_reductions"):
+            candidate = deepcopy(ir)
+            changed = False
+            for function in candidate.functions:
+                if fold_affine_reductions(function):
+                    _clean_loop_form(function)
+                    reduce_strength(function)
+                    verify(function)
+                    changed = True
+            if changed:
+                reduced = candidate
+        original = self._lower_scalar_tail(frontend, ir)
+        if reduced is not None:
+            try:
+                trial = self._lower_scalar_tail(frontend, reduced)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                return original
+            if len(trial[0].image.binary) <= len(original[0].image.binary):
+                return trial
+        return original
+
+    def _lower_scalar_tail(self, frontend, ir):
         # Make surviving runtime arithmetic ordinary call edges after scalar
         # folding but before call-graph optimization, so wrapper helpers can
         # participate in inlining and reachability.

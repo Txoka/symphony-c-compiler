@@ -53,8 +53,8 @@ _INVERT = {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 _SWAP = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
-def counted_range(cfg, loop, definitions):
-    """Return the index and its body range for a monotone constant-bound loop."""
+def continuation_condition(cfg, loop, definitions):
+    """Normalize a header test as index OP bound on the continuation edge."""
     header = cfg.by_label[loop.header]
     test = header.terminator()
     if test is None or test.op != "cbranch_if" or test.extra[0] not in _INVERT:
@@ -69,11 +69,23 @@ def counted_range(cfg, loop, definitions):
     phi, limit = definitions.get(index), definitions.get(bound)
     if limit in header.instructions and limit.op == "phi":
         index, bound = bound, index
-        phi, limit = limit, phi
+        phi = limit
         op = _SWAP[op]
     if (phi not in header.instructions or phi.op != "phi" or not test.type.integer
-            or phi.type.size != test.type.size or phi.type.signed != test.type.signed
-            or limit is None or limit.op != "const"):
+            or phi.type.size != test.type.size or phi.type.signed != test.type.signed):
+        return None
+    return op, index, bound
+
+
+def counted_range(cfg, loop, definitions):
+    """Return the index and its body range for a monotone constant-bound loop."""
+    condition = continuation_condition(cfg, loop, definitions)
+    if condition is None:
+        return None
+    op, index, bound = condition
+    header = cfg.by_label[loop.header]
+    phi, limit = definitions[index], definitions.get(bound)
+    if limit is None or limit.op != "const":
         return None
     recurrence = affine_recurrence(phi, loop, definitions)
     if recurrence is None:
@@ -81,7 +93,7 @@ def counted_range(cfg, loop, definitions):
     initial = definitions.get(recurrence.initial)
     if initial is None or initial.op != "const":
         return None
-    trips = monotone_trip_count(initial.extra, recurrence.step, op, limit.extra, test.type)
+    trips = monotone_trip_count(initial.extra, recurrence.step, op, limit.extra, phi.type)
     if trips is None:
         return None
     start, count, end = trips

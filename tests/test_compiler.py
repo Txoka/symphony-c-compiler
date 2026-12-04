@@ -895,6 +895,42 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(machine.run(result.image.symbols["_halt"]), 0x12345678)
             self.assertEqual(machine.outputs, [0x12] if observe else [])
 
+    def test_closed_form_affine_reductions_preserve_unsigned_wraparound(self):
+        source = """
+            #include <symphony.h>
+            int main(void) {
+                unsigned int n = input(), seed = input();
+                for (unsigned int i = 0; i < n; ++i)
+                    seed += 7u;
+                return seed;
+            }
+        """
+        for enabled in (False, True):
+            result = _compile_source(source, target=Target(), optimizations={
+                "closed_form_affine_reductions": enabled,
+            })
+            for count in (0, 1, 1000) + ((0xffffffff,) if enabled else ()):
+                seed = 0xfedcba98
+                machine = Machine(result.image.binary, inputs=(count, seed))
+                self.assertEqual(machine.run(result.image.symbols["_halt"]),
+                                 (seed + 7 * count) & 0xffffffff)
+                if enabled:
+                    self.assertLess(machine.steps, 32)
+
+    def test_closed_form_reduction_uses_real_trip_count_for_descending_index(self):
+        source = """
+            int main(void) {
+                unsigned int sum = 0;
+                for (unsigned int i = 2001; i > 1; i -= 2)
+                    sum += i;
+                return sum;
+            }
+        """
+        result = _compile_source(source, target=Target())
+        machine = Machine(result.image.binary)
+        self.assertEqual(machine.run(result.image.symbols["_halt"]), 1002000)
+        self.assertLess(machine.steps, 16)
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {

@@ -361,6 +361,9 @@ OPTIMIZATIONS = {
     # (for example factorial) into accumulator loops.
     "self_reduction_loop_lowering": True,
 
+    # Replace eligible unsigned affine sums with word arithmetic.
+    "closed_form_affine_reductions": True,
+
     # Interpret pure direct calls whose arguments are compile-time constants.
     # Nested call towers are supported; recursion and observable effects reject
     # evaluation. The numeric setting immediately below bounds each attempt.
