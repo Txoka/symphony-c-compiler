@@ -20,6 +20,9 @@ from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..analysis.profitability import peak_live_values
 from ..analysis.memory import instruction_writes
 from ..analysis.scalar_evolution import counted_range
+from ..analysis.dependence import LoopAccess, indexed_loop_access
+from .optimizations import enabled
+from .value_numbering import affine_word_values
 
 PURE = {
     "const",
@@ -100,17 +103,28 @@ def hoist_loop_invariants(function, pressure_budget=None, *, memory=None):
                 skip_headers.add(header_key)
                 continue
             locations, summaries = memory
-            writes = tuple(
-                region for label in loop.blocks for item in cfg.by_label[label].instructions
-                for region in instruction_writes(item, locations, summaries)
-            )
+            proof = counted_range(cfg, loop, definitions)
+            indexed = enabled("affine_loop_dependence") and proof is not None
+            affine = affine_word_values(definitions.get)[0] if indexed else None
+            guaranteed = {loop.header}
+            if proof is not None and proof[1].max_iterations:
+                guaranteed.update(set(cfg.by_label[loop.header].successors) & loop.blocks)
+            writes = []
+            for label in loop.blocks:
+                for item in cfg.by_label[label].instructions:
+                    for region in instruction_writes(item, locations, summaries):
+                        if region is not None:
+                            writes.append(LoopAccess(region, 0, 1))
+                        elif (indexed and item.op == "store"
+                              and "volatile" not in item.type.qualifiers):
+                            writes.append(indexed_loop_access(
+                                item.args[0], item.type.size, label, *proof, locations, affine
+                            ))
+                        else:
+                            writes.append(None)
             if None in writes:
                 skip_headers.add(header_key)
                 continue
-            guaranteed = {loop.header}
-            proof = counted_range(cfg, loop, definitions)
-            if proof is not None and proof[1].max_iterations:
-                guaranteed.update(set(cfg.by_label[loop.header].successors) & loop.blocks)
         invariant = set()
 
         def is_invariant(value):
@@ -133,7 +147,7 @@ def hoist_loop_invariants(function, pressure_budget=None, *, memory=None):
                     region = locations.access(instruction.args[0], instruction.type.size)
                     if (region is None or region.offset is None
                             or block_of[id(instruction)] not in guaranteed
-                            or any(region.overlaps(write) for write in writes)):
+                            or any(LoopAccess(region, 0, 1).may_overlap(write) for write in writes)):
                         return False
             if not all(is_invariant(arg) for arg in instruction.args):
                 return False

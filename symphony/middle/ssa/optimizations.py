@@ -150,6 +150,9 @@ OPTIMIZATIONS = {
     # Consult object and call effects before invalidating an available load.
     "alias_aware_loop_memory": True,
 
+    # Prove disjoint accesses across bounded affine loop iterations.
+    "affine_loop_dependence": True,
+
     # Reuse a load proven available on every incoming edge.
     "cross_block_load_forwarding": True,
 

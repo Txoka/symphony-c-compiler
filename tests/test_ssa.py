@@ -13,6 +13,7 @@ from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.analysis.scalar_evolution import monotone_trip_count
 from symphony.middle.analysis.memory import MemoryLocations, Region, summarize_effects
+from symphony.middle.analysis.dependence import LoopAccess
 from symphony.middle.ssa.loop_memory import forward_available_loads
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
 from symphony.middle.model import CHAR, INT, UINT, Type, pointer
@@ -136,6 +137,40 @@ class RoundTripTests(unittest.TestCase):
             memory = MemoryLocations(function, module.globals), summarize_effects(module)
             self.assertEqual(forward_available_loads(function, memory=memory), store == "b")
             self.assertEqual(hoist_loop_invariants(function, memory=memory), store == "b")
+            verify(function)
+
+    def test_loop_dependence_uses_stride_byte_width_and_iteration_distance(self):
+        even = LoopAccess(Region("local", "buf", 0, 1), 2, 8)
+        odd = LoopAccess(Region("local", "buf", 1, 1), 2, 8)
+        shifted = LoopAccess(Region("local", "buf", 2, 1), 2, 8)
+        narrow_word = LoopAccess(Region("local", "buf", 0, 2), 2, 8)
+        self.assertFalse(even.may_overlap(odd))
+        self.assertTrue(narrow_word.may_overlap(odd))
+        self.assertTrue(even.may_overlap(shifted))
+        self.assertFalse(even.may_overlap(shifted, distance=0))
+        self.assertTrue(even.may_overlap(shifted, distance=-1))
+        self.assertFalse(even.may_overlap(shifted, distance=1))
+
+    def test_affine_loop_dependence_hoists_past_disjoint_indexed_stores(self):
+        for offset in (0, 1):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned char buffer[9];
+                    unsigned int sum = 0;
+                    buffer[0] = 3;
+                    for (unsigned int i = 0; i < 8; ++i) {{
+                        sum += buffer[0];
+                        buffer[i + {offset}] = i;
+                    }}
+                    return sum;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(hoist_loop_invariants(function, memory=memory), offset == 1)
             verify(function)
 
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
