@@ -334,6 +334,9 @@ OPTIMIZATIONS = {
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
+    # Elide writes of proven identical values in physical registers.
+    "reuse_register_values": True,
+
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
     # Keep wide immediates and relocated operands in reachable low memory.

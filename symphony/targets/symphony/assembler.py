@@ -8,6 +8,7 @@ from ...middle.model import CompileError
 from ...middle.ssa.optimizations import enabled
 from . import isa
 from .abi import ABI
+from .strict import EXTENDED_FORMS
 
 
 class ConditionalBranchRangeError(CompileError):
@@ -52,34 +53,65 @@ class Assembler:
         self.link_targets = {}
         self.measurement_offsets = []
         self.text_start = 0
+        self.known_values = {}
+        self.reuse_register_values = enabled("reuse_register_values")
 
     def emit(self, data):
-        data = bytes(data)
-        if not self.target.fixed_instruction_width:
-            self.code.extend(data)
+        if self.reuse_register_values and self._redundant_register_write(data):
             return
-        position = 0
-        while position < len(data):
-            opcode = data[position]
-            if opcode in (0, isa.HALT_OPCODE):
-                size = 1
-            elif opcode in (1, 3, 5, 6, 7):
-                size = 2
-            elif opcode in (2, 4) or 0x20 <= opcode <= 0x77:
-                size = 4 if opcode & 0x10 else 3
-            elif opcode == 0x12 or opcode == 0x14:
-                size = 4
+        self.code.extend(self._padded(data))
+
+    def _redundant_register_write(self, data):
+        """Track constants and register copies on a single straight-line path."""
+        form = EXTENDED_FORMS.get(data[0]) if data else None
+        if (form is None or len(data) != form.size
+                or form.mnemonic in isa.JUMP or form.mnemonic == "halt"):
+            self.known_values.clear()
+            return False
+        if form.mnemonic == "cmp":
+            self.known_values.pop(data[1] >> 4, None)
+        elif form.operands and form.operands[0] == "d":
+            dst, left = divmod(data[1], 16)
+            if dst and form.mnemonic == "or" and left == 0:
+                if form.operands[-1] == "u16":
+                    value = int.from_bytes(data[2:], "big")
+                elif data[2] == 0:
+                    value = 0
+                else:
+                    src = data[2]
+                    if src == dst:
+                        return False
+                    if src not in self.known_values:
+                        self.known_values[src] = object()
+                    value = self.known_values[src]
+                if self.known_values.get(dst) == value:
+                    return True
+                self.known_values[dst] = value
             else:
-                raise CompileError(f"cannot pad unknown Symphony opcode {opcode:#x}")
-            instruction = data[position:position + size]
-            if len(instruction) != size:
-                raise CompileError("truncated instruction while emitting Symphony")
-            self.code.extend(instruction)
-            self.code.extend(bytes(4 - size))
-            position += size
+                self.known_values.pop(dst, None)
+        return False
+
+    def literal(self, register, value, label=None):
+        value &= 0xffffffff
+        if self.known_values.get(register) == value:
+            return
+        if label is None:
+            self.emit(isa.cheap_constant(register, value))
+        else:
+            self.load_constant(register, value, label)
+        if register and self.reuse_register_values:
+            self.known_values[register] = value
 
     def emit_data(self, data):
+        self.known_values.clear()
         self.code.extend(data)
+
+    def _emit_relocation(self, encoded, *clobbers):
+        # Placeholders may expand into several instructions. Preserve other
+        # registers for every encoding the layout pass can select.
+        for register in clobbers:
+            self.known_values.pop(register, None)
+        self.code.extend(encoded)
 
     def _call_bytes(self, target, immediate=False):
         return isa.link_call(
@@ -95,6 +127,7 @@ class Assembler:
         self.emit_data(code)
 
     def label(self, name, *, local=False):
+        self.known_values.clear()
         if name in self.labels:
             raise CompileError(f"duplicate backend symbol {name}")
         self.labels[name] = len(self.code)
@@ -102,22 +135,36 @@ class Assembler:
             self.local_labels.add(name)
 
     def address(self, register, label, addend=0):
+        word = (label, addend & 0xffffffff)
+        if not self.target.pic and self.known_values.get(register) == word:
+            return
         self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
-        self.emit(isa.constant(register, 0))
+        self._emit_relocation(isa.constant(register, 0), register)
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
+        elif register and self.reuse_register_values:
+            self.known_values[register] = word
 
     def load_constant(self, register, value, label, *, literal_symbol=None):
+        word = (literal_symbol, 0) if literal_symbol is not None else value & 0xffffffff
+        if self.known_values.get(register) == word:
+            return
         placeholder = isa.constant(register, value)
         self.fixups.append(Fixup(
             len(self.code), "constant_load", label, register, len(placeholder),
             literal=value, literal_symbol=literal_symbol,
         ))
-        self.emit(placeholder)
+        self._emit_relocation(placeholder, register)
+        if register and self.reuse_register_values:
+            self.known_values[register] = word
 
     def add_symbol(self, destination, source, label, scratch):
         """Add a fixed symbol address using a U16 operand when it fits."""
         assert not self.target.pic
+        offset = 0 if not source else self.known_values.get(source)
+        word = (label, offset) if isinstance(offset, int) else None
+        if word is not None and self.known_values.get(destination) == word:
+            return
         placeholder = self._padded(
             isa.constant(scratch, 0) + isa.alu("add", destination, source, scratch)
         )
@@ -125,7 +172,9 @@ class Assembler:
             len(self.code), "add_symbol", label, destination, len(placeholder),
             scratch=scratch, source=source,
         ))
-        self.emit_data(placeholder)
+        self._emit_relocation(placeholder, destination, scratch)
+        if destination and self.reuse_register_values and word is not None:
+            self.known_values[destination] = word
 
     def load_symbol(self, width, register, label):
         """Load a fixed-address object with a relaxable absolute operand."""
@@ -134,7 +183,7 @@ class Assembler:
         self.fixups.append(Fixup(
             len(self.code), "load", label, register, len(placeholder), width=width,
         ))
-        self.emit_data(placeholder)
+        self._emit_relocation(placeholder, register)
 
     def store_symbol(self, width, register, label, scratch):
         """Store to a fixed-address object with a relaxable absolute operand."""
@@ -144,7 +193,7 @@ class Assembler:
             len(self.code), "store", label, register, len(placeholder),
             width=width, scratch=scratch,
         ))
-        self.emit_data(placeholder)
+        self._emit_relocation(placeholder, scratch)
 
     def branch(self, op, label, scratch=None):
         scratch = ABI.scratch_register if scratch is None else scratch
@@ -524,11 +573,21 @@ class Assembler:
     def _padded(self, data):
         if not self.target.fixed_instruction_width:
             return data
-        saved = self.code
-        self.code = bytearray()
-        self.emit(data)
-        result = bytes(self.code)
-        self.code = saved
-        return result
+        padded = bytearray()
+        position = 0
+        while position < len(data):
+            opcode = data[position]
+            form = EXTENDED_FORMS.get(opcode)
+            if form is None:
+                raise CompileError(f"cannot pad unknown Symphony opcode {opcode:#x}")
+            size = form.size
+            instruction = data[position:position + size]
+            if len(instruction) != size:
+                raise CompileError("truncated instruction while emitting Symphony")
+            padded.extend(instruction)
+            padded.extend(bytes(4 - size))
+            position += size
+
+        return bytes(padded)
 
 __all__ = ["Assembler"]

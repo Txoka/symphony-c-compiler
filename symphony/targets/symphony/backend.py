@@ -191,7 +191,7 @@ class Backend:
         unroll = self.bss_clear_unroll
         if unroll:
             groups, words = divmod(words, unroll)
-            a.emit(isa.cheap_constant(2, groups))
+            a.literal(2, groups)
             loop = self.unique()
             a.label(loop)
             for _ in range(unroll):
@@ -289,7 +289,7 @@ class Backend:
             register = free_register(avoid)
             if register is None:
                 return None
-            a.emit(isa.cheap_constant(register, definition.extra))
+            a.literal(register, definition.extra)
             return register
 
         def destination(operands):
@@ -485,7 +485,7 @@ class Backend:
         elif offset <= 0xFFFF:
             a.emit(isa.alu("sub", r, base, offset, True))
         else:
-            a.emit(isa.cheap_constant(r, offset))
+            a.literal(r, offset)
             a.emit(isa.alu("sub", r, base, r))
         if reuse:
             self.frame_addresses[r] = key, (len(a.code), len(a.labels), len(a.fixups))
@@ -524,9 +524,9 @@ class Backend:
         ):
             value &= 0xFFFFFFFF
             label = self.constant_pool.setdefault(value, f"@constant.{value:08x}")
-            self.a.load_constant(register, value, label)
+            self.a.literal(register, value, label)
         else:
-            self.a.emit(code)
+            self.a.literal(register, value)
 
     def emit_symbol_address(self, register, symbol):
         if symbol in self.far_bss_symbols:
@@ -768,7 +768,7 @@ class Backend:
         mask = self.target.ram_size - 1
         immediate = mask <= 0xFFFF
         if not immediate:
-            self.a.emit(isa.cheap_constant(7, mask))
+            self.a.literal(7, mask)
         for destination, source in addresses:
             self.a.emit(isa.alu("and", destination, source, mask if immediate else 7, immediate))
 
@@ -778,7 +778,7 @@ class Backend:
         a.emit(isa.alu("cmp", 15, 1, 0))
         a.branch("je", "_stack_overflow")
         if self.target.ram_size < 2**32:
-            a.emit(isa.cheap_constant(7, self.target.ram_size))
+            a.literal(7, self.target.ram_size)
             a.emit(isa.alu("cmp", 15, 1, 7))
             a.branch("jae", "_stack_overflow")
         a.emit(isa.alu("sub", 2, 14, 1))
@@ -791,7 +791,7 @@ class Backend:
             a.branch("jne", have_heap)
         a.address(1, "__dyn_heap_start")
         a.emit(isa.alu("add", 1, 1, 3, True))
-        a.emit(isa.cheap_constant(7, -4))
+        a.literal(7, -4)
         a.emit(isa.alu("and", 1, 1, 7))
         if self.heap_end_symbol is not None:
             a.label(have_heap)
@@ -843,14 +843,14 @@ class Backend:
         immediate = amount <= 0xFFFF
         operand = amount if immediate else scratch
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         self.guard_stack_subtraction(operand, immediate=immediate)
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         a.emit(isa.alu("sub", 14, 14, operand, immediate))
         self.guard_stack_floor(14)
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         a.emit(isa.alu("add", 14, 14, operand, immediate))
 
     def place_call_arguments(self, arguments, indirect_target=None):
@@ -923,7 +923,7 @@ class Backend:
         if size <= 0xFFFF:
             self.a.emit(isa.alu("add", 14, 14, size, True))
         else:
-            self.a.emit(isa.cheap_constant(7, size))
+            self.a.literal(7, size)
             self.a.emit(isa.alu("add", 14, 14, 7))
 
     def load_stack_parameter(
@@ -940,7 +940,7 @@ class Backend:
         if offset <= 0xFFFF:
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, offset, True))
         else:
-            self.a.emit(isa.cheap_constant(7, offset))
+            self.a.literal(7, offset)
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, 7))
         self.a.emit(isa.load(type_.size, destination, 7))
         self.normalize(destination, type_, zero_extended=True)
@@ -1453,7 +1453,7 @@ class Backend:
             else:
                 break
         if f.name == "_start" and self.target.checks_fixed_stack_growth:
-            a.emit(isa.cheap_constant(14, self.target.ram_size))
+            a.literal(14, self.target.ram_size)
         if f.name == "_start" and self.needs_text_screen():
             self.emit_text_screen_setup()
         leaf_start = len(a.code)
@@ -1463,6 +1463,7 @@ class Backend:
         # The allocator is allowed to decline when local pressure exceeds its
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
+        a.known_values.clear()
         frame = self.prepare_frame(f)
         if self.temp_offsets and enabled("regional_spill_placement"):
             f, frame, saving = split_spill_ranges(f, self.register_values, self.temp_offsets, frame)
@@ -1536,7 +1537,7 @@ class Backend:
             if frame <= 0xFFFF:
                 a.emit(isa.alu("sub", 14, 14, frame, True))
             else:
-                a.emit(isa.cheap_constant(7, frame))
+                a.literal(7, frame)
                 a.emit(isa.alu("sub", 14, 14, 7))
         promoted = {
             instruction.extra[1]: instruction
@@ -1721,7 +1722,7 @@ class Backend:
                     if definition is not None and definition.op == "local_addr":
                         offset = self.locals[definition.extra]
                         width = next(size for size in (4, 2, 1) if offset % size == i.extra % size == 0)
-                    a.emit(isa.cheap_constant(2, i.extra // width))
+                    a.literal(2, i.extra // width)
                     loop = self.unique()
                     a.label(loop)
                     a.emit(isa.store(width, 1, 0))
@@ -1730,7 +1731,7 @@ class Backend:
                     a.emit(isa.alu("cmp", 15, 2, 0))
                     a.branch("jne", loop)
                     continue
-                a.emit(isa.cheap_constant(2, i.extra))
+                a.literal(2, i.extra)
                 loop, end = self.unique(), self.unique()
                 a.label(loop)
                 a.emit(isa.alu("cmp", 15, 2, 0))
@@ -1779,6 +1780,10 @@ class Backend:
                             destination = self.register_values.get(i.dst, 1)
                             source = self.operand_register(offset, 1)
                             scratch = 2 if operand_scratch == source == 1 else operand_scratch
+                            # A wide address can use the result register as its
+                            # temporary when the addition reads a different source.
+                            if a.reuse_register_values and destination and destination != source:
+                                scratch = destination
                             symbol = definition.extra
                             if symbol in self.far_bss_symbols:
                                 self.emit_symbol_address(scratch, symbol)
