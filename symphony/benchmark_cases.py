@@ -5,6 +5,8 @@ cibuildwheel's isolated test environment, where development-only ``tools/``
 modules are deliberately absent.
 """
 
+import os
+import subprocess
 from pathlib import Path
 
 
@@ -31,11 +33,7 @@ CASES = {
     "pi.c": (),
     "primes.c": (),
     "quicksort.c": (),
-    "quicksort2.c": (),
     "quicksort_16.c": (),
-    "quicksort_32.c": (),
-    "quicksort_32_fast.c": (),
-    "quicksort_62.c": (),
     "towers_of_hanoi.c": (2, 0, 2, 1),
     "unbounded/game_of_life.c": (),
     "unbounded/hypercube.c": (),
@@ -43,18 +41,7 @@ CASES = {
     "unbounded/sphere.c": (),
 }
 
-CONTINUOUS_CASES = frozenset({
-    "quicksort.c",
-    "quicksort2.c",
-    "quicksort_16.c",
-    "quicksort_32.c",
-    "quicksort_32_fast.c",
-    "quicksort_62.c",
-    "unbounded/game_of_life.c",
-    "unbounded/hypercube.c",
-    "unbounded/pong.c",
-    "unbounded/sphere.c",
-})
+CONTINUOUS_CASES = frozenset(name for name in CASES if name.startswith("unbounded/"))
 FRAME_WARMUP_COUNT = 3
 FRAME_SAMPLE_COUNT = 60
 
@@ -64,9 +51,20 @@ def validate_cases(examples_directory):
     root = Path(examples_directory)
     examples = {path.relative_to(root).as_posix() for path in root.rglob("*.c")}
     configured = set(CASES)
-    if examples != configured:
-        missing = ", ".join(sorted(examples - configured)) or "none"
-        stale = ", ".join(sorted(configured - examples)) or "none"
+    unconfigured = examples - configured
+    if unconfigured and (root.parent / ".git").exists():
+        # Local scratch programs are outside the maintained suite. A staged
+        # example already belongs to it and must have explicit inputs.
+        try:
+            tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "."], cwd=root)
+        except (OSError, subprocess.CalledProcessError):
+            pass  # Use the full filesystem inventory when Git is unavailable.
+        else:
+            unconfigured.intersection_update(os.fsdecode(tracked).split("\0"))
+    absent = configured - examples
+    if unconfigured or absent:
+        missing = ", ".join(sorted(unconfigured)) or "none"
+        stale = ", ".join(sorted(absent)) or "none"
         raise RuntimeError(
             f"benchmark cases are incomplete (missing: {missing}; stale: {stale})"
         )

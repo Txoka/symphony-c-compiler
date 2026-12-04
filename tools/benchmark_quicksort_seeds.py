@@ -15,8 +15,8 @@ from symphony.compiler import compile_source
 from symphony.emulator import Machine, native_available, native_run
 from symphony.targets.symphony import Target
 
-SCREEN_SETTINGS = (16, 32, 62)
-DEFAULT_SCREEN_SETTING = 62
+SCREEN_SETTINGS = (16,)
+DEFAULT_SCREEN_SETTING = 16
 CLOCK_HZ = 20_000
 U32_MASK = 0xFFFFFFFF
 

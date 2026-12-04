@@ -395,6 +395,11 @@ comparison table in one command:
 python tools/benchmark_examples.py --build-gcc
 ```
 
+The runner also writes a versioned JSON result to `benchmarks/history/latest.json`.
+Use `--artifact PATH` to retain each run. Compare two saved runs with
+`python tools/benchmark_examples.py --compare before.json after.json`.
+Instruction deltas require the same inputs, termination mode and frame window.
+
 The first run installs the host build dependencies on Debian/Ubuntu systems,
 clones GCC 14 into `.cache/symphony-gcc/`, applies the local Symphony target,
 and builds `xgcc` plus `libgcc.a`. It can take some time. To do that step
@@ -414,8 +419,8 @@ Both size columns exclude zero-fill storage: dyncc defaults to
 loadable text and data rather than the linker's emulator-only trailing BSS
 reservation. This also keeps BSS startup clearing out of the step counts.
 
-The report separates terminating examples from frame benchmarks, including
-quicksort and the programs under `examples/unbounded/`. To make a new frame
+The report measures terminating examples, including quicksort, through halt.
+Programs under `examples/unbounded/` use frame benchmarks. To make a new frame
 benchmark measurable, publish exactly one framebuffer-selection update after
 each completed frame. Double-buffered code
 normally does this with `screen(1, newly_completed_back_buffer)`, changing the

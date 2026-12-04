@@ -26,6 +26,8 @@ These programs terminate. Their instruction columns count execution from entry t
 | `mandelbrot.c` | `[]` | 2,592 | 1,967,469,820 | 7,332 | 1,536,322,215 | 10,612 | 1,519,246,633 |
 | `pi.c` | `[]` | 2,858 | 1,481,096,139 | 8,048 | 1,054,528,544 | 11,816 | 1,050,620,051 |
 | `primes.c` | `[]` | 1,580 | 1,784,811 | 5,924 | 449,728 | 9,152 | 425,218 |
+| `quicksort.c` | `[]` | 4,508 | 62,895,286 | 11,096 | 90,924,163 | 15,192 | 91,115,755 |
+| `quicksort_16.c` | `[]` | 2,172 | 348,906 | 8,624 | 453,004 | 12,472 | 431,654 |
 | `towers_of_hanoi.c` | `[2, 0, 2, 1]` | 268 | 231 | 6,212 | 888 | 12,848 | 579 |
 
 ## Unbounded frame benchmarks
@@ -38,7 +40,6 @@ New unbounded examples must expose one measurable framebuffer presentation per c
 
 | Example | Inputs | SCC bytes | SCC instructions / 60 frames | SCC FPS @ 1 GHz | GCC -Os bytes | GCC -Os instructions / 60 frames | GCC -Os FPS @ 1 GHz | GCC -O2 bytes | GCC -O2 instructions / 60 frames | GCC -O2 FPS @ 1 GHz |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `quicksort.c` | `[]` | 6,984 | 2,312,166 | 25,949.694 | 9,908 | 1,877,736 | 31,953.374 | 14,032 | 1,373,396 | 43,687.327 |
 | `unbounded/game_of_life.c` | `[]` | 6,120 | 243,322,952 | 246.586 | 7,488 | 43,129,611 | 1,391.156 | 10,928 | 71,313,551 | 841.355 |
 | `unbounded/hypercube.c` | `[]` | 9,578 | 69,930,790 | 857.991 | 11,002 | 21,400,349 | 2,803.693 | 15,402 | 16,828,400 | 3,565.401 |
 | `unbounded/pong.c` | `[]` | 6,880 | 316,980 | 189,286.390 | 8,508 | 73,500 | 816,326.531 | 12,544 | 57,180 | 1,049,317.943 |
