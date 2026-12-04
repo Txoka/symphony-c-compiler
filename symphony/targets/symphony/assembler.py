@@ -42,6 +42,7 @@ class Assembler:
         self.fixups = []
         self.control_targets = {}
         self.link_targets = {}
+        self.measurement_offsets = []
 
     def emit(self, data):
         data = bytes(data)
@@ -360,6 +361,10 @@ class Assembler:
             if not changed:
                 break
 
+        self.measurement_offsets = [
+            offset - shrink[bisect_left(offsets, offset)]
+            for offset in self.measurement_offsets
+        ]
         self.control_targets = {
             offset - shrink[bisect_left(offsets, offset)]: label
             for offset, label in self.control_targets.items()

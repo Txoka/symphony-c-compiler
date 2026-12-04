@@ -14,6 +14,10 @@ CONDITIONAL = ("branch_if", "cbranch_if")
 
 
 def backedge_layout(function, registers):
+    return layout_backedges(function, registers).instructions
+
+
+def layout_backedges(function, registers):
     """Return a machine-only layout without changing the allocated IR.
 
     SSA destruction can put a conditional test before the body, even though
@@ -36,7 +40,7 @@ def backedge_layout(function, registers):
     if enabled("unsigned_stride_loop_rotation"):
         while _rotate_unsigned_stride_loop(laid_out):
             pass
-    return laid_out.instructions
+    return laid_out
 
 
 def _place_backedge_test(function, registers):

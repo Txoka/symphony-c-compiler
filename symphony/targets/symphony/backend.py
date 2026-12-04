@@ -5,7 +5,7 @@ from .abi import ABI
 from .assembler import Assembler, BranchScratchConflict, ConditionalBranchRangeError
 from .assembly import render_assembly
 from .strict import decode_text, preserves_registers
-from .layout import backedge_layout
+from .layout import layout_backedges
 from .regional import split_spill_ranges
 from .config import Image, ImageCapacityError, Target
 from ...middle.analysis.cfg import build_cfg
@@ -32,13 +32,18 @@ class Backend:
     slots. Calls place their continuation in r13; PIC startup owns r12.
     """
 
-    def __init__(self, module, target, *, allow_scratch_reuse=True):
+    def __init__(self, module, target, *, allow_scratch_reuse=True, alternate_allocations=()):
         self.module = module
         self.target = target
         self.a = Assembler(target)
         self.allow_scratch_reuse = allow_scratch_reuse
         self.frames = {}
         self.regional_saving = 0
+        self.alternate_allocations = alternate_allocations
+        self.allocation_choices = set()
+        self.allocation_ranges = {}
+        self.allocation_mandatory = {}
+        self.allocation_costs = {}
         self.private_id = 0
         self.needs_stack_overflow = False
         self.constant_pool = {}
@@ -1327,6 +1332,23 @@ class Backend:
                     if new_hot * 2 <= old_hot and new_references * 2 <= old_references:
                         ordered = weighted_order
                         self.register_values = candidate
+                    if enabled("emitted_cost_register_allocation"):
+                        alternatives = [
+                            sorted(ordered, key=lambda group: (
+                                -heat[group] / (len(group_graph[group]) + 1), min(groups[group]),
+                            )),
+                            _optimistic_order(ordered, group_graph, heat, len(callee_registers) + 4),
+                        ]
+                        alt_order, alt = min(
+                            ((order, color(order)) for order in alternatives),
+                            key=lambda pair: spill_cost(pair[1]),
+                        )
+                        hot, total = spill_cost(alt)
+                        if (spill_cost(alt) < spill_cost(self.register_values)
+                                and hot * 2 <= old_hot and total * 2 <= old_references):
+                            self.allocation_choices.add(f.name)
+                            if self.alternate_allocations is None or f.name in self.alternate_allocations:
+                                ordered, self.register_values = alt_order, alt
         if enabled("hot_spill_exchange"):
             self.exchange_hot_spill(f, groups, group_graph, across_calls, pinned)
         if enabled("link_register_hot_spills") and not self.target.pic:
@@ -1452,10 +1474,28 @@ class Backend:
         operand_scratch = self.leaf_scratch if self.reuse_leaf_operands else 1
         if ABI.frame_pointer in self.register_values.values():
             self.sp_frame = frame
-        instructions = (
-            backedge_layout(f, self.register_values)
-            if enabled("loop_backedge_layout") else f.instructions
-        )
+        layout = layout_backedges(f, self.register_values) if enabled("loop_backedge_layout") else f
+        instructions = layout.instructions
+        measuring = f.name in self.allocation_choices
+        if measuring:
+            cfg = build_cfg(layout)
+            tree = build_dominator_tree(cfg)
+            loops = find_natural_loops(tree)
+            mandatory = set()
+            for loop in loops:
+                for label in loop.blocks:
+                    if all(tree.dominates(label, latch) for latch, _ in loop.back_edges):
+                        mandatory.add(label)
+            self.allocation_mandatory[f.name] = mandatory
+            regions = {
+                id(item): (block.label, sum(block.label in loop.blocks for loop in loops))
+                for block in cfg.blocks
+                for item in block.instructions
+            }
+            marks = a.measurement_offsets
+            segments = [(len(marks), (None, 0))]
+            marks.append(a.labels[f.name])
+            last_region = (None, 0)
         register_casts = integer_register_casts(f.instructions)
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
@@ -1565,6 +1605,12 @@ class Backend:
         epilogue = self.unique()
         terminated = False
         for instruction_index, i in enumerate(instructions):
+            if measuring and i.op != "label":
+                region = regions[id(i)]
+                if region != last_region:
+                    segments.append((len(marks), region))
+                    marks.append(len(a.code))
+                    last_region = region
             op = i.op
             result_register = 1
             if op in ("param", "init_pic", "init_stack", "zero_bss", "relocate_globals"):
@@ -1958,16 +2004,22 @@ class Backend:
             else:
                 raise AssertionError(f"unhandled IR opcode {op}")
             self.put(i.dst, result_register)
-        if terminated:
-            return
-        a.label(epilogue)
-        if uses_frame:
-            self.release_frame(frame)
-        for register in reversed(saved_registers):
-            a.emit(isa.pop(register))
-        if saves_link:
-            a.emit(isa.pop(ABI.link_register))
-        a.emit(isa.link_return())
+        if measuring and not terminated:
+            segments.append((len(marks), (None, 0)))
+            marks.append(len(a.code))
+        if not terminated:
+            a.label(epilogue)
+            if uses_frame:
+                self.release_frame(frame)
+            for register in reversed(saved_registers):
+                a.emit(isa.pop(register))
+            if saves_link:
+                a.emit(isa.pop(ABI.link_register))
+            a.emit(isa.link_return())
+        if measuring:
+            segments.append((len(marks), (None, 0)))
+            marks.append(len(a.code))
+            self.allocation_ranges[f.name] = segments
 
     def build(self):
         self.target.validate()
@@ -2016,6 +2068,14 @@ class Backend:
             return labels, end
 
         a.finish(lambda text_size: static_layout(text_size)[0])
+        for name, segments in self.allocation_ranges.items():
+            costs = {}
+            for (begin, region), (end, _) in zip(segments, segments[1:]):
+                code = a.code[a.measurement_offsets[begin]:a.measurement_offsets[end]]
+                count = (len(code) // 4 if self.target.fixed_instruction_width
+                         else sum(1 for _ in decode_text(code, self.target)))
+                costs[region] = costs.get(region, 0) + count
+            self.allocation_costs[name] = costs
         text_size = len(a.code)
         _, virtual_end = static_layout(text_size)
         for g in data:
@@ -2068,32 +2128,88 @@ class Backend:
         return image
 
 
-def _build(module, target):
-    backend = Backend(module, target)
+def _optimistic_order(ordered, graph, heat, register_count):
+    """Peel easy groups first, then color in reverse removal order."""
+    remaining = set(ordered)
+    degree = {group: len(graph[group]) for group in ordered}
+    peeled = []
+    while remaining:
+        easy = [group for group in remaining if degree[group] < register_count]
+        if easy:
+            group = min(easy, key=lambda item: (degree[item], item))
+        else:
+            group = min(remaining, key=lambda item: (heat[item] / (degree[item] + 1), item))
+        remaining.remove(group)
+        peeled.append(group)
+        for neighbor in graph[group]:
+            degree[neighbor] -= 1
+    return list(reversed(peeled))
+
+
+def _build(module, target, alternate_allocations=()):
+    backend = Backend(module, target, alternate_allocations=alternate_allocations)
     try:
         image = backend.build()
     except BranchScratchConflict:
         # Only the final relaxed layout knows whether a conditional branch
         # needs to materialize its address while preserving flags.
-        backend = Backend(module, target, allow_scratch_reuse=False)
+        backend = Backend(module, target, allow_scratch_reuse=False,
+                          alternate_allocations=alternate_allocations)
         image = backend.build()
-    return image, backend.regional_saving
+    return image, backend
 
 
-def generate(module, target=None):
-    target = target or Target()
+def _generate_with_regional_spills(module, target, alternate_allocations=()):
     try:
-        image, saving = _build(module, target)
+        image, backend = _build(module, target, alternate_allocations)
     except (ConditionalBranchRangeError, ImageCapacityError):
         if not enabled("regional_spill_placement"):
             raise
         with optimization_settings({"regional_spill_placement": False}):
-            return _build(module, target)[0]
-    if not saving:
-        return image
+            return _build(module, target, alternate_allocations)
+    if not backend.regional_saving:
+        return image, backend
     with optimization_settings({"regional_spill_placement": False}):
         try:
-            baseline, _ = _build(module, target)
+            baseline, ordinary = _build(module, target, alternate_allocations)
         except (ConditionalBranchRangeError, ImageCapacityError):
-            return image
-    return min((image, baseline), key=lambda candidate: len(candidate.binary))
+            return image, backend
+    return min(((image, backend), (baseline, ordinary)), key=lambda pair: len(pair[0].binary))
+
+
+def _cheaper_allocation(baseline, candidate, mandatory):
+    # Charge all added hot instructions. Credit removals inside loops only
+    # when a block is on every path to the backedge. Otherwise a cold arm
+    # can appear to pay for extra work on the ordinary path.
+    saving = 0
+    for region in baseline.keys() | candidate.keys():
+        label, depth = region
+        difference = baseline.get(region, 0) - candidate.get(region, 0)
+        if difference <= 0 or depth == 0 or label in mandatory:
+            saving += difference * 10 ** depth
+    return saving > 0
+
+
+def generate(module, target=None):
+    target = target or Target()
+    baseline, ordinary = _generate_with_regional_spills(module, target)
+    if not ordinary.allocation_choices:
+        return baseline
+    try:
+        alternative, alternate = _generate_with_regional_spills(
+            module, target, ordinary.allocation_choices,
+        )
+        chosen = {
+            name for name, cost in ordinary.allocation_costs.items()
+            if _cheaper_allocation(
+                cost, alternate.allocation_costs.get(name, cost),
+                ordinary.allocation_mandatory[name] & alternate.allocation_mandatory.get(name, set()),
+            )
+        }
+        if not chosen:
+            return baseline
+        if chosen != ordinary.allocation_choices:
+            alternative, _ = _generate_with_regional_spills(module, target, chosen)
+    except (ConditionalBranchRangeError, ImageCapacityError):
+        return baseline
+    return min((alternative, baseline), key=lambda image: len(image.binary))

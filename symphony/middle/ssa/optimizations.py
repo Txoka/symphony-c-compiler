@@ -21,6 +21,9 @@ OPTIMIZATIONS = {
     "loop_induction_planning": True,
     "regional_spill_placement": True,
 
+    # Try alternative homes for hot spills and price the linked instructions.
+    "emitted_cost_register_allocation": True,
+
     # Use an allocated input register directly for negation and bitwise NOT.
     "direct_unary_operands": True,
     # -1 disables that limit. When both limits apply, use the smaller one.
