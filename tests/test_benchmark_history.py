@@ -24,6 +24,7 @@ from tools.benchmark_examples import (
     artifact_display_path,
     gcc_build_command,
     failure_record,
+    example_source_digest,
     frame_measurement_description,
     gcc_identity,
     main as benchmark_main,
@@ -43,7 +44,7 @@ def artifact(measurement):
         "emulator": {"implementation": "test", "native_available": True},
         "gcc": {"version": "test"},
         "examples": [{
-            "name": "example.c", "inputs": [7], "continuous": False,
+            "name": "example.c", "inputs": [7], "continuous": False, "source_sha256": "a" * 64,
             "measurements": [{"configuration": "scc", **measurement}],
         }],
         "selfhost": {"measurements": []},
@@ -125,13 +126,17 @@ class BenchmarkHistoryTests(unittest.TestCase):
         )
 
     def test_different_workloads_have_no_instruction_delta(self):
-        for change in ("inputs", "mode", "window"):
+        for change in ("inputs", "mode", "window", "source", "legacy"):
             with self.subTest(change=change):
                 before = artifact({"status": "ok", "instructions": 100, "image_bytes": 20})
                 after = artifact({"status": "ok", "instructions": 125, "image_bytes": 18})
                 old, new = before["examples"][0], after["examples"][0]
                 if change == "inputs":
                     new["inputs"] = [8]
+                elif change == "source":
+                    new["source_sha256"] = "b" * 64
+                elif change == "legacy":
+                    del old["source_sha256"], new["source_sha256"]
                 else:
                     old["continuous"] = True
                     old["measurements"][0]["frame_measurement"] = {"sample_frames": 60, "warmup_frames": 3}
@@ -141,6 +146,28 @@ class BenchmarkHistoryTests(unittest.TestCase):
                 result = compare_artifacts(before, after)
                 self.assertEqual([row["metric"] for row in result["deltas"]], ["image_bytes"])
                 self.assertEqual([row["metric"] for row in result["changes"]], ["workload"])
+
+    def test_fingerprint_covers_local_include_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            examples = root / "examples"
+            examples.mkdir()
+            source = examples / "wrapper.c"
+            source.write_text('#include "body.c"\n')
+            body = examples / "body.c"
+            body.write_text("int main(void) { return 1; }")
+            with patch("tools.benchmark_examples.ROOT", root):
+                before = example_source_digest(source)
+                body.write_text("int main(void) { return 2; }")
+                self.assertNotEqual(example_source_digest(source), before)
+
+    def test_selfhost_project_change_suppresses_instruction_delta(self):
+        measurement = {"configuration": "scc", "status": "ok", "instructions": 100}
+        old = {"selfhost": {"project_sha256": "a" * 64, "measurements": [measurement]}}
+        new = {"selfhost": {"project_sha256": "b" * 64, "measurements": [measurement]}}
+        result = compare_artifacts(old, new)
+        self.assertEqual(result["deltas"], [])
+        self.assertEqual(result["changes"][0]["metric"], "workload")
 
     def test_gcc_example_abi_change_invalidates_runtime_comparison(self):
         old = artifact({"status": "ok", "instructions": 10})

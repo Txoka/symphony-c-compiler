@@ -84,15 +84,18 @@ def _measurements(artifact):
     for example in artifact.get("examples", []):
         for measurement in example.get("measurements", []):
             window = measurement.get("frame_measurement", {})
-            workload = {"inputs": example["inputs"], "continuous": example["continuous"]}
+            workload = {"inputs": example["inputs"], "continuous": example["continuous"],
+                        "source_sha256": example.get("source_sha256")}
             configuration = configurations.get(measurement["configuration"], {})
             if "example_printf_abi" in configuration:
                 workload["printf_abi"] = configuration["example_printf_abi"]
             if example["continuous"]:
                 workload.update({key: window.get(key) for key in ("warmup_frames", "sample_frames")})
             yield ("example", example["name"], measurement["configuration"]), (measurement, workload)
-    for measurement in artifact.get("selfhost", {}).get("measurements", []):
-        yield ("selfhost", measurement["configuration"]), (measurement, None)
+    selfhost = artifact.get("selfhost", {})
+    for measurement in selfhost.get("measurements", []):
+        workload = {"source_sha256": selfhost.get("project_sha256")}
+        yield ("selfhost", measurement["configuration"]), (measurement, workload)
 
 
 def compare_artifacts(before, after):
@@ -107,7 +110,7 @@ def compare_artifacts(before, after):
     for key in sorted(left.keys() | right.keys()):
         old_measurement, old_workload = left.get(key, ({}, None))
         new_measurement, new_workload = right.get(key, ({}, None))
-        comparable = old_workload == new_workload
+        comparable = old_workload == new_workload and bool(old_workload and old_workload["source_sha256"])
         if key in left and key in right and not comparable:
             changes.append({"subject": list(key), "metric": "workload",
                             "before": old_workload, "after": new_workload})
