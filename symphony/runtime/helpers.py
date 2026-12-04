@@ -53,6 +53,7 @@ void *memmove(void *destination, const void *source, unsigned int count) {
 
 void *memset(void *destination, int value, unsigned int count) {
     unsigned char *bytes = destination;
+    __DYN_WIDE_FILL__
     unsigned int index = 0;
     while (index < count) {
         bytes[index] = (unsigned char)value;
@@ -245,6 +246,23 @@ int __dyn_smod(int a, int b) {
 """
 
 
+_WIDE_FILL = """
+    if (count >= 8) {
+        unsigned int byte = (unsigned char)value;
+        while (((unsigned int)bytes & 3u) != 0u) {
+            *bytes++ = byte;
+            --count;
+        }
+        unsigned int pattern = byte | (byte << 8);
+        pattern |= pattern << 16;
+        while (count >= 4u) {
+            *(unsigned int *)bytes = pattern;
+            bytes += 4;
+            count -= 4;
+        }
+    }
+"""
+
 _REMAINDER_ONLY = """
     unsigned int base = b;
     if (!b) return 0;
@@ -268,8 +286,10 @@ def helper_source():
         _REMAINDER_ONLY if enabled("unsigned_remainder_only_runtime")
         else "return __dyn_udivmod(a,b,1);"
     )
+    wide_fill = _WIDE_FILL if enabled("aligned_word_memset") else ""
     return (_SOURCE.replace("__DYN_DIVISOR_BIT_CHECK__", guard)
-            .replace("__DYN_UMOD_BODY__", remainder))
+            .replace("__DYN_UMOD_BODY__", remainder)
+            .replace("__DYN_WIDE_FILL__", wide_fill))
 
 
 SOURCE = helper_source()

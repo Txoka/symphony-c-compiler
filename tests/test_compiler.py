@@ -754,6 +754,26 @@ class ExecutionTests(unittest.TestCase):
             0x10100,
         )
 
+    def test_memset_aligned_words_preserve_the_byte_range(self):
+        source = """
+            int main(void) {
+                unsigned char bytes[24];
+                unsigned start = input(), count = input();
+                int value = input();
+                for (unsigned i = 0; i < sizeof(bytes); ++i) bytes[i] = 0x37;
+                if (memset(bytes + start, value, count) != bytes + start) return 1;
+                for (unsigned i = 0; i < sizeof(bytes); ++i) {
+                    unsigned char expected = i >= start && i - start < count
+                                             ? (unsigned char)value : 0x37;
+                    if (bytes[i] != expected) return 2;
+                }
+                return 0;
+            }
+        """
+        for inputs in ((0, 0, 0xBB), (1, 5, 0), (0, 16, 0x1AB),
+                       (1, 8, 0xB8), (2, 19, -1), (3, 21, 0x32)):
+            run(source, 0, inputs=inputs)
+
     def test_counted_local_zero_fill_stays_within_the_array(self):
         source = """
             int main(void) {

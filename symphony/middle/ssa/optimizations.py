@@ -184,6 +184,9 @@ OPTIMIZATIONS = {
     # For remainder-only calls, use the divisor itself to track the shifts.
     "unsigned_remainder_only_runtime": True,
 
+    # Peel memset up to alignment, then use full-word stores for the middle.
+    "aligned_word_memset": True,
+
     # Allow paired_divmod to cross stores proven to target distinct local
     # objects. False makes every intervening store stop the matcher.
     "alias_aware_divmod_pairing": True,
