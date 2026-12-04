@@ -142,6 +142,17 @@ class BenchmarkHistoryTests(unittest.TestCase):
                 self.assertEqual([row["metric"] for row in result["deltas"]], ["image_bytes"])
                 self.assertEqual([row["metric"] for row in result["changes"]], ["workload"])
 
+    def test_gcc_example_abi_change_invalidates_runtime_comparison(self):
+        old = artifact({"status": "ok", "instructions": 10})
+        new = artifact({"status": "ok", "instructions": 20})
+        for a in (old, new):
+            a["compiler_configurations"] = [{"id": "gcc-o2"}]
+            a["examples"][0]["measurements"][0]["configuration"] = "gcc-o2"
+        new["compiler_configurations"][0]["example_printf_abi"] = "fixed-arity-0-3"
+        result = compare_artifacts(old, new)
+        self.assertEqual(result["deltas"], [])
+        self.assertEqual(result["changes"][0]["metric"], "workload")
+
     def test_success_to_failure_is_visible_without_numeric_delta(self):
         before = artifact({"status": "ok", "instructions": 125, "image_bytes": 18})
         after = artifact({"status": "failed", "error": "RuntimeError: compiler failed"})

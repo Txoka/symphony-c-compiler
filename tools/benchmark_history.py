@@ -80,10 +80,14 @@ def git_provenance(root, ignored_paths=()):
 
 
 def _measurements(artifact):
+    configurations = {cfg["id"]: cfg for cfg in artifact.get("compiler_configurations", [])}
     for example in artifact.get("examples", []):
         for measurement in example.get("measurements", []):
             window = measurement.get("frame_measurement", {})
             workload = {"inputs": example["inputs"], "continuous": example["continuous"]}
+            configuration = configurations.get(measurement["configuration"], {})
+            if "example_printf_abi" in configuration:
+                workload["printf_abi"] = configuration["example_printf_abi"]
             if example["continuous"]:
                 workload.update({key: window.get(key) for key in ("warmup_frames", "sample_frames")})
             yield ("example", example["name"], measurement["configuration"]), (measurement, workload)

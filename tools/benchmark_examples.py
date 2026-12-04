@@ -342,6 +342,7 @@ def gcc_configuration(optimize):
         "id": f"gcc-{optimize[1:].lower()}",
         "compiler": "gcc",
         "optimization_level": optimize,
+        "example_printf_abi": "fixed-arity-0-3",
         "target": asdict(Target(isa="symphony", ram_size=1 << 24, bss_mode="assume-zeroed")),
         "bss_accounting": "loadable-text-and-data-only",
     }
