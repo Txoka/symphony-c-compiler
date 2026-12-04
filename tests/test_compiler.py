@@ -1781,6 +1781,38 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[value])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_mutable_parameter_cursor_is_promoted_across_entry_backedge(self):
+        result = compile_source("""
+            unsigned values[4];
+
+            unsigned *fill(unsigned *cursor, unsigned count, unsigned value) {
+            again:
+                if (count == 0) return cursor;
+                *cursor = value;
+                cursor++;
+                --count;
+                goto again;
+            }
+
+            unsigned *(*keep)(unsigned *, unsigned, unsigned) = fill;
+
+            int main(void) {
+                unsigned *end = keep(values, input(), 10);
+                return end - values + values[0] + values[1] + values[2];
+            }
+        """)
+        function = next(function for function in result.ir.functions if function.name == "fill")
+        self.assertEqual(
+            {item.extra[0] for item in function.instructions if item.op == "param"},
+            {1, 2, 3},
+        )
+        self.assertFalse(any(item.op == "local_addr" for item in function.instructions))
+        self.assertEqual(result.image.frames["fill"], 0)
+        for count, expected in ((0, 0), (3, 33)):
+            with self.subTest(count=count):
+                machine = Machine(result.image.binary, 4096, inputs=[count])
+                self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
+
     def test_address_taken_parameter_uses_safe_stack_path(self):
         result = compile_source(
             "int f(int a){int *p=&a; *p+=1; return a;} "
