@@ -4,6 +4,90 @@ from ..ir import BasicBlock, Instruction
 from .optimizations import enabled
 
 
+def _multiply_plan(constant):
+    """Choose a sparse binary or signed-digit expansion in word arithmetic."""
+    word = constant & 0xffffffff
+    if word & 0x80000000:
+        word -= 1 << 32
+    sign = -1 if word < 0 else 1
+    magnitude = abs(word)
+    binary = [(shift, sign) for shift in range(magnitude.bit_length())
+              if magnitude & (1 << shift)]
+    signed = []
+    remaining = magnitude
+    shift = 0
+    while remaining:
+        if remaining & 1:
+            digit = 2 - (remaining & 3)
+            signed.append((shift, sign * digit))
+            remaining -= digit
+        remaining >>= 1
+        shift += 1
+
+    def cost(terms):
+        return (sum(shift != 0 for shift, _ in terms) + max(0, len(terms) - 1)
+                + bool(terms and all(sign < 0 for _, sign in terms)))
+
+    return min((binary, signed), key=cost)
+
+
+def expand_sparse_constant_products(function):
+    """Replace short constant products, including calls exposed by inlining."""
+    constants = {item.dst: item.extra for item in function.instructions if item.op == "const"}
+    changed = False
+    for block in function.blocks:
+        items = []
+        for item in block.instructions:
+            if ((item.op, item.extra) not in (("binary", "*"), ("direct_call", "__dyn_mul"))
+                    or not item.type.integer or item.type.size != 4):
+                items.append(item)
+                continue
+            left, right = item.args
+            if left in constants and right not in constants:
+                left, right = right, left
+            if left in constants or right not in constants:
+                items.append(item)
+                continue
+            terms = _multiply_plan(constants[right])
+            # Bound the inline sequence to four sparse terms. Let the existing
+            # strength reducer own simple powers and two-term products in SSA.
+            if not terms or len(terms) > 4 or (item.op == "binary" and len(terms) < 3):
+                items.append(item)
+                continue
+            if len(terms) == 1 and terms[0] == (0, 1):
+                items.append(Instruction("copy", item.dst, (left,), item.type))
+                changed = True
+                continue
+
+            symbolic = []
+            for shift, sign in terms:
+                value = left
+                if shift:
+                    count, value = function.values, function.values + 1
+                    function.values += 2
+                    items.extend((
+                        Instruction("const", count, (), item.type, shift),
+                        Instruction("binary", value, (left, count), item.type, "<<"),
+                    ))
+                symbolic.append((value, sign))
+            symbolic.sort(key=lambda term: -term[1])
+            value, first_sign = symbolic[0]
+            negate = first_sign < 0
+            for operand, sign in symbolic[1:]:
+                result = function.values
+                function.values += 1
+                items.append(Instruction("binary", result, (value, operand), item.type,
+                                         "+" if sign == first_sign else "-"))
+                value = result
+            if negate:
+                items.append(Instruction("unary", item.dst, (value,), item.type, "-"))
+            else:
+                items.append(Instruction("copy", item.dst, (value,), item.type))
+            changed = True
+        block.instructions = items
+    return changed
+
+
 def reduce_strength(function):
     """Replace exact power-of-two arithmetic with shifts and masks.
 

@@ -40,6 +40,7 @@ from .middle.ssa import (
 )
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.unroll import unroll_one_loop
+from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
@@ -478,6 +479,10 @@ class Compiler:
                     function, register_budget=optimization_enabled("loop_register_budget"),
                 ):
                     verify(function)
+        if optimization_enabled("sparse_constant_multiplication"):
+            for function in ir.functions:
+                if expand_sparse_constant_products(function):
+                    _clean_loop_form(function)
         remove_unreachable_symbols(ir)
 
         names = (

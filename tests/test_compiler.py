@@ -2203,6 +2203,28 @@ class EncodingTests(unittest.TestCase):
         machine.step()
         self.assertEqual(machine.pc, runtime_halt)
 
+    def test_sparse_constant_multiplication_after_inlining(self):
+        source = """
+            #include <symphony.h>
+            unsigned scaled(unsigned x, unsigned scale) { return x * scale; }
+            int main(void) {
+                unsigned x = input();
+                if (input()) return scaled(x, 1066u);
+                return scaled(x, 0xfffffbd6u);
+            }
+        """
+        for enabled in (False, True):
+            result = _compile_source(source, target=Target(), optimizations={
+                "sparse_constant_multiplication": enabled,
+            })
+            if enabled:
+                self.assertNotIn("__dyn_mul", result.image.symbols)
+            for x in (0, 0xffffffff, 0x80000000, 123456789):
+                for positive in (0, 1):
+                    machine = Machine(result.image.binary, inputs=(x, positive))
+                    expected = x * (1066 if positive else -1066) & 0xffffffff
+                    self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
+
     def test_power_of_two_strength_reduction_prunes_multiply(self):
         result = compile_source(
             "int main(void){int a[4]={1,2,3,4}; int i=3; return a[i];}"

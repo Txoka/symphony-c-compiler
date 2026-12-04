@@ -63,6 +63,9 @@ OPTIMIZATIONS = {
     # Replace multiplication by two signed powers of two with shifts and an add/sub.
     "two_term_constant_multiplication": True,
 
+    # Expand short signed-digit products, including constants exposed by inlining.
+    "sparse_constant_multiplication": True,
+
     # Move computations proven invariant and safe from loop bodies to preheaders.
     "loop_invariant_hoisting": True,
 
