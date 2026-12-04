@@ -44,6 +44,7 @@ from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
+from .middle.analysis.memory import MemoryLocations, summarize_effects
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.inline import (
@@ -443,12 +444,42 @@ class Compiler:
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
-        if optimization_enabled("cross_block_load_forwarding"):
-            for function in ir.functions:
-                if forward_available_loads(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
+        candidate = None
+        if optimization_enabled("alias_aware_loop_memory"):
+            trial = deepcopy(ir)
+            self._optimize_available_memory(trial, summarize_effects(trial))
+        else:
+            trial = None
+        self._optimize_available_memory(ir)
+        if trial is not None and any(
+            old.instructions != new.instructions
+            for old, new in zip(ir.functions, trial.functions)
+        ):
+            candidate = trial
+        best, inline_trial = self._finish_after_memory(frontend, ir)
+        if candidate is not None:
+            try:
+                trial, inlined = self._finish_after_memory(frontend, candidate)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                return best, inline_trial
+            if len(trial.image.binary) <= len(best.image.binary):
+                return trial, inlined
+        return best, inline_trial
+
+    def _optimize_available_memory(self, ir, effects=None):
+        for function in ir.functions:
+            memory = (MemoryLocations(function, ir.globals), effects) if effects is not None else None
+            if memory is not None and hoist_loop_invariants(
+                function, pressure_budget=_licm_pressure_budget(), memory=memory
+            ):
+                verify(function)
+            if (optimization_enabled("cross_block_load_forwarding")
+                    and forward_available_loads(function, memory=memory)):
+                propagate_global_copies(function)
+                remove_dead_values(function)
+                verify(function)
+
+    def _finish_after_memory(self, frontend, ir):
         if optimization_enabled("narrow_store_truncation"):
             for function in ir.functions:
                 if simplify_narrow_store_operands(function):

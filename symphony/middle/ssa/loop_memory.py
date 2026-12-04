@@ -8,6 +8,7 @@ a copy thereof).  An unproven store or call is a full memory barrier.
 """
 
 from ..analysis.cfg import build_cfg
+from ..analysis.memory import instruction_writes
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..ir import Instruction
 from .optimizations import enabled
@@ -138,7 +139,7 @@ def _eliminate_redundant_memory(function, cfg, labels):
     return changed
 
 
-def forward_available_loads(function):
+def forward_available_loads(function, *, memory=None):
     """Reuse an available nonvolatile load across control-flow edges."""
     cfg = build_cfg(function)
     definitions = {
@@ -183,7 +184,18 @@ def forward_available_loads(function):
                 if all(facts.get(key) == value for facts in others)
             }
         for index, item in enumerate(block.instructions):
-            if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
+            if memory is not None and available:
+                locations, summaries = memory
+                writes = instruction_writes(item, locations, summaries)
+                if None in writes:
+                    available.clear()
+                elif writes:
+                    available = {
+                        key: fact for key, fact in available.items()
+                        if fact[2] is not None
+                        and all(not fact[2].overlaps(write) for write in writes)
+                    }
+            elif item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
                 available.clear()
             if item.op != "load":
                 continue
@@ -213,7 +225,9 @@ def forward_available_loads(function):
                 )
                 changed = True
             else:
-                available[key] = label, item.dst
+                region = (memory[0].access(item.args[0], item.type.size)
+                          if memory is not None else None)
+                available[key] = label, item.dst, region
         outgoing[label] = available
     return changed
 

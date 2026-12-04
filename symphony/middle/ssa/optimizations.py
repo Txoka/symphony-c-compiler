@@ -147,6 +147,9 @@ OPTIMIZATIONS = {
     # Perform the same conservative exact-address memory forwarding outside loops.
     "straight_line_memory_forwarding": True,
 
+    # Consult object and call effects before invalidating an available load.
+    "alias_aware_loop_memory": True,
+
     # Reuse a load proven available on every incoming edge.
     "cross_block_load_forwarding": True,
 

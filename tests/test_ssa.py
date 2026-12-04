@@ -12,7 +12,8 @@ from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.analysis.scalar_evolution import monotone_trip_count
-from symphony.middle.analysis.memory import Region, summarize_effects
+from symphony.middle.analysis.memory import MemoryLocations, Region, summarize_effects
+from symphony.middle.ssa.loop_memory import forward_available_loads
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
 from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
@@ -112,6 +113,30 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(effects["caller"].reads, set())
         self.assertEqual(effects["unknown"].writes, {None})
         self.assertFalse(effects["unknown"].pure)
+
+    def test_load_motion_and_forwarding_preserve_overlapping_writes(self):
+        for store in ("a", "b"):
+            source = f"""
+                int a, b;
+                int main(void) {{
+                    int sum = 0;
+                    for (int i = 0; i < 10; ++i) {{
+                        sum += a;
+                        {store} = i;
+                        sum += a;
+                    }}
+                    return sum;
+                }}
+            """
+            module = _build(source)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(forward_available_loads(function, memory=memory), store == "b")
+            self.assertEqual(hoist_loop_invariants(function, memory=memory), store == "b")
+            verify(function)
 
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
         shallow = LoopTransformationCost(4, 1, 2, 2, 1)

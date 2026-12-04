@@ -125,6 +125,22 @@ def project_regions(regions, call, locations):
             yield region
 
 
+
+def instruction_writes(item, locations, summaries):
+    if item.op in ("store", "zero"):
+        if "volatile" in item.type.qualifiers:
+            return (None,)
+        width = item.extra if item.op == "zero" else item.type.size
+        return (locations.access(item.args[0], width),)
+    if item.op in DIRECT:
+        effect = summaries.get(item.extra, UNKNOWN)
+        if effect.observable:
+            return (None,)
+        return tuple(project_regions(effect.writes, item, locations))
+    if item.op in SCALAR or item.op == "load" and "volatile" not in item.type.qualifiers:
+        return ()
+    return (None,)
+
 def summarize_effects(module):
     """Solve read and write effects over direct calls, including recursion."""
     local = {}
