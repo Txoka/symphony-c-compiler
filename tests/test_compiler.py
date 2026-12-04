@@ -1585,14 +1585,15 @@ class EncodingTests(unittest.TestCase):
             )
         )
         steps = []
-        for result in (expanded, default, byte_limit, percent_limit, savings_limit):
+        tight_ram = _compile_source(source, target=Target(ram_size=64), optimizations=opts)
+        for result in (expanded, default, byte_limit, percent_limit, savings_limit, tight_ram):
             machine = Machine(result.image.binary, inputs=(10,) * 8)
             self.assertEqual(machine.run(result.image.symbols["_halt"]), 7)
             self.assertEqual(machine.outputs, [10, 10, 11, 9, 12, 8, 13, 7])
             steps.append(machine.steps)
         self.assertLess(steps[0], steps[1])
         self.assertGreater(len(expanded.image.binary), len(default.image.binary))
-        for result in (byte_limit, percent_limit, savings_limit):
+        for result in (byte_limit, percent_limit, savings_limit, tight_ram):
             self.assertEqual(result.image.binary, default.image.binary)
 
     def test_known_trip_unrolling_traces_conditional_loop_body(self):

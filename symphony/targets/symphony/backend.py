@@ -7,7 +7,7 @@ from .assembly import render_assembly
 from .strict import decode_text, preserves_registers
 from .layout import backedge_layout
 from .regional import split_spill_ranges
-from .config import Image, Target
+from .config import Image, ImageCapacityError, Target
 from ...middle.analysis.cfg import build_cfg
 from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.model import CompileError, align_up
@@ -1479,7 +1479,7 @@ class Backend:
             + (4 if uses_frame and self.sp_frame is None else 0) + (4 if saves_link else 0)
         )
         if self.frames[f.name] >= self.target.ram_size:
-            raise CompileError(f"{f.name}: stack frame exceeds RAM")
+            raise ImageCapacityError(f"{f.name}: stack frame exceeds RAM")
         self.guard_fixed_stack_growth(self.frames[f.name])
         if staged_seventh:
             # Frame setup uses r7 for stack addresses. Keep its incoming value
@@ -2048,11 +2048,11 @@ class Backend:
         size = len(a.code)
         start = self.target.load_address % self.target.ram_size
         if virtual_end > self.target.ram_size or start + virtual_end > self.target.ram_size:
-            raise CompileError(
+            raise ImageCapacityError(
                 "image does not fit contiguously in configured RAM at load address"
             )
         if virtual_end + max(self.frames.values(), default=0) > self.target.ram_size - start:
-            raise CompileError(
+            raise ImageCapacityError(
                 "image leaves insufficient RAM for the largest single stack frame"
             )
         symbols = {
@@ -2084,7 +2084,7 @@ def generate(module, target=None):
     target = target or Target()
     try:
         image, saving = _build(module, target)
-    except ConditionalBranchRangeError:
+    except (ConditionalBranchRangeError, ImageCapacityError):
         if not enabled("regional_spill_placement"):
             raise
         with optimization_settings({"regional_spill_placement": False}):
@@ -2094,6 +2094,6 @@ def generate(module, target=None):
     with optimization_settings({"regional_spill_placement": False}):
         try:
             baseline, _ = _build(module, target)
-        except ConditionalBranchRangeError:
+        except (ConditionalBranchRangeError, ImageCapacityError):
             return image
     return min((image, baseline), key=lambda candidate: len(candidate.binary))

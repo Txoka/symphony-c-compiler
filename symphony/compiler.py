@@ -54,6 +54,7 @@ from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
+from .targets.symphony.config import ImageCapacityError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
 from .middle.ssa.optimizations import enabled as optimization_enabled
 
@@ -258,8 +259,8 @@ class Compiler:
                             _clean_loop_form(function)
             try:
                 candidate = self._lower(frontend, trial)
-            except ConditionalBranchRangeError:
-                # A legal larger form can put a conditional target out of reach.
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                # A larger form can exceed conditional branch reach or RAM.
                 continue
             size = len(candidate.image.binary)
             growth = max(0, size - len(best.image.binary))
@@ -495,7 +496,7 @@ class Compiler:
             _cleanup_specialized_module(alternative)
             try:
                 alternative, alternative_image = _finalize_with_unrolling(alternative, self.target)
-            except ConditionalBranchRangeError:
+            except (ConditionalBranchRangeError, ImageCapacityError):
                 pass
             else:
                 if len(alternative_image.binary) <= len(image.binary):
@@ -503,7 +504,7 @@ class Compiler:
         if planned is not None:
             try:
                 trial, trial_image = _finalize_with_unrolling(planned, self.target)
-            except ConditionalBranchRangeError:
+            except (ConditionalBranchRangeError, ImageCapacityError):
                 pass
             else:
                 if len(trial_image.binary) <= len(image.binary):
@@ -595,12 +596,12 @@ def _select_unrolled_image(baseline, candidate, target):
 
     try:
         candidate_image = _finalize_module(candidate, target)
-    except ConditionalBranchRangeError:
-        # Optional unrolling can move an otherwise reachable label beyond U16.
+    except (ConditionalBranchRangeError, ImageCapacityError):
+        # Optional unrolling can exceed conditional branch reach or RAM.
         return baseline, _finalize_module(baseline, target)
     try:
         baseline_image = _finalize_module(baseline, target)
-    except ConditionalBranchRangeError:
+    except (ConditionalBranchRangeError, ImageCapacityError):
         return candidate, candidate_image
     if len(candidate_image.binary) <= len(baseline_image.binary):
         return candidate, candidate_image
