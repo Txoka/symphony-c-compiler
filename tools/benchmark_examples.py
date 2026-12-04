@@ -34,6 +34,7 @@ from selfhost.tools.build_stages import compile_stage
 from tools.benchmark_history import (
     SCHEMA_VERSION,
     compare_artifacts,
+    deterministic_json,
     digest_bytes,
     digest_values,
     git_provenance,
@@ -241,6 +242,28 @@ def concise_error(exc):
         "<path>", message,
     )
     return f"{type(exc).__name__}: {message}"
+
+
+def example_source_digest(path):
+    """Fingerprint the example and its repository-local literal includes."""
+    root = (ROOT / "examples").resolve()
+    pending = [path.resolve()]
+    files = {}
+    while pending:
+        source = pending.pop()
+        relative = source.relative_to(root).as_posix()
+        if relative in files:
+            continue
+        data = source.read_bytes()
+        files[relative] = digest_bytes(data)
+        # Match local includes even in inactive branches so compiler-specific
+        # preprocessing cannot hide a change to an example's sources.
+        joined = data.replace(b"\\\r\n", b"").replace(b"\\\n", b"")
+        for include in re.findall(rb'^\s*#\s*include\s*["<]([^">]+)[">]', joined, re.M):
+            dependency = (source.parent / os.fsdecode(include)).resolve()
+            if dependency.is_relative_to(root) and dependency.is_file():
+                pending.append(dependency)
+    return digest_bytes(deterministic_json(files).encode())
 
 
 def selfhost_project_image():
@@ -542,7 +565,7 @@ def main():
                 measurement["configuration"] = configuration
                 measurements.append(measurement)
             rows.append({"name": name, "inputs": list(inputs), "continuous": continuous,
-                         "measurements": measurements})
+                         "source_sha256": example_source_digest(path), "measurements": measurements})
 
         persistent = selfhost_project_image()
         selfhost_rows = []
@@ -573,7 +596,7 @@ def main():
         "emulator": native_identity(),
         "gcc": gcc_identity(toolchain),
         "examples": rows,
-        "selfhost": {"measurements": selfhost_rows},
+        "selfhost": {"project_sha256": digest_bytes(persistent), "measurements": selfhost_rows},
     }
     write_artifact(args.artifact, artifact)
     # Markdown is intentionally rendered from the serialized artifact, not
