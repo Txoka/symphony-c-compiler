@@ -7,6 +7,7 @@ same operands are subsequently divided, pass that store as an out-parameter
 and perform the operation once.
 """
 
+from ..analysis.memory import MemoryLocations, instruction_writes
 from ..ir import Instruction
 from ..model import Symbol, UINT, pointer
 from .optimizations import enabled
@@ -15,17 +16,17 @@ from .optimizations import enabled
 def pair_unsigned_divmod(function):
     """Replace ``r = a % b; q = a / b`` with one runtime call when safe.
 
-    This intentionally only crosses side-effect-free instructions.  It uses a
-    compiler-created stack word for the remainder, so the paired operation can
-    preserve arbitrary pure uses of the modulo result without alias analysis.
+    The paired call writes the remainder to a private stack word. Distinct
+    loads count as equal operands only when they read the same unchanged bytes.
     """
     changed = False
-    all_definitions = {
-        instruction.dst: instruction
-        for block in function.blocks
-        for instruction in block.instructions
-        if instruction.dst is not None
-    }
+    locations = MemoryLocations(function, ())
+    local_reads = {}
+    for value, item in locations.definitions.items():
+        if item.op == "load" and "volatile" not in item.type.qualifiers:
+            region = locations.access(item.args[0], item.type.size)
+            if region is not None and region.kind == "local":
+                local_reads[value] = (region, item.type)
     all_constants = {
         instruction.dst: instruction.extra
         for block in function.blocks
@@ -44,8 +45,8 @@ def pair_unsigned_divmod(function):
                         all_uses.setdefault(value, []).append((instruction, predecessor))
     for block in function.blocks:
         constants = all_constants
-        definitions = all_definitions
         instructions = block.instructions
+        positions = {item.dst: i for i, item in enumerate(instructions) if item.dst is not None}
         removed = set()
         inserted = {}
         block_changed = False
@@ -60,25 +61,19 @@ def pair_unsigned_divmod(function):
             following = {id(item) for item in instructions[index + 1:]}
             if not modulo_uses or any(id(user) not in following for user, _ in modulo_uses):
                 continue
-            operand_locals = {
-                local
-                for value in modulo.args
-                if (local := _loaded_local(value, definitions)) is not None
-            }
             for later in instructions[index + 1:]:
                 if later.op in ("call", "direct_call", "intrinsic"):
                     break
-                if later.op == "store" and (
-                    not enabled("alias_aware_divmod_pairing")
-                    or _addressed_local(later.args[0], definitions) is None
-                    or _addressed_local(later.args[0], definitions) in operand_locals
+                if later.op in ("store", "zero") and (
+                    not enabled("alias_aware_divmod_pairing") or "volatile" in later.type.qualifiers
                 ):
                     break
                 if (
                     later.op == "binary"
                     and later.extra == "/"
                     and not later.type.signed
-                    and _same_operands(later.args, modulo.args, constants, definitions)
+                    and all(_same_operand(a, b, constants, local_reads, positions, instructions, locations)
+                            for a, b in zip(later.args, modulo.args))
                 ):
                     slot_key = f"{function.name}.__divmod_remainder.{function.values}"
                     function.locals.append(Symbol("__divmod_remainder", UINT, "local", slot_key))
@@ -115,38 +110,15 @@ def pair_unsigned_divmod(function):
 __all__ = ["pair_unsigned_divmod"]
 
 
-def _same_operands(left, right, constants, definitions):
-    return all(
-        a == b
-        or (a in constants and b in constants and constants[a] == constants[b])
-        or (
-            _loaded_local(a, definitions) is not None
-            and _loaded_local(a, definitions) == _loaded_local(b, definitions)
-        )
-        for a, b in zip(left, right)
+def _same_operand(a, b, constants, reads, positions, instructions, locations):
+    if a == b or (a in constants and b in constants and constants[a] == constants[b]):
+        return True
+    if a not in reads or reads[a] != reads.get(b) or a not in positions or b not in positions:
+        return False
+    region, _ = reads[a]
+    first, last = sorted((positions[a], positions[b]))
+    return not any(
+        write is None or region.overlaps(write)
+        for item in instructions[first + 1:last]
+        for write in instruction_writes(item, locations, {})
     )
-
-
-def _loaded_local(value, definitions):
-    load = definitions.get(value)
-    if load is None or load.op != "load":
-        return None
-    return _addressed_local(load.args[0], definitions)
-
-
-def _addressed_local(value, definitions):
-    instruction = definitions.get(value)
-    if instruction is None:
-        return None
-    if instruction.op == "local_addr":
-        return instruction.extra
-    if instruction.op == "cast":
-        return _addressed_local(instruction.args[0], definitions)
-    if instruction.op == "binary" and instruction.extra == "+":
-        left = _addressed_local(instruction.args[0], definitions)
-        right = _addressed_local(instruction.args[1], definitions)
-        if left is not None and right is None:
-            return left
-        if right is not None and left is None:
-            return right
-    return None

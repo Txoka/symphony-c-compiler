@@ -16,12 +16,22 @@ from math import isfinite
 
 
 OPTIMIZATIONS = {
+    # Delay conditional reads and their address calculations to first use.
+    "conditional_load_sinking": True,
+    # Reuse proven reaching memory values through loop iterations.
+    "loop_scalar_forwarding": True,
+    # Redirect known incoming phi values directly to the consuming branch arm.
+    "thread_predicate_edges": True,
+    # Prefer hot functions below the absolute 16-bit branch-address boundary.
+    "short_address_function_layout": True,
     # Optional loop and allocation alternatives share one linked-image budget.
     "early_trip_unrolling": True,
 
     # Pair iterations of small loops with a proven even trip count.
     "partial_trip_unrolling": True,
     "loop_induction_planning": True,
+    # Carry repeated arbitrary-width strides before lowering constant products.
+    "constant_stride_recurrences": True,
 
     # Move one invariant affine offset choice into the loop preheader.
     "invariant_affine_choices": True,
@@ -35,6 +45,13 @@ OPTIMIZATIONS = {
     # -1 disables that limit. When both limits apply, use the smaller one.
     "max_growth_bytes": -1,
     "max_growth_percent": 10.0,
+    # Priority for transformations sharing the linked growth budget.
+    "growth_order": "benefit-per-byte",
+    # When a single growth family is viable, cap additional trials.
+    # Disable to rank all viable candidates on every step.
+    "bounded_growth_search": True,
+    # Price partial inlining of cheap parameter guards in the shared budget.
+    "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.
     "min_savings_per_byte": 0.1,
 
@@ -147,6 +164,12 @@ OPTIMIZATIONS = {
     # Perform the same conservative exact-address memory forwarding outside loops.
     "straight_line_memory_forwarding": True,
 
+    # Consult object and call effects before invalidating an available load.
+    "alias_aware_loop_memory": True,
+
+    # Prove disjoint accesses across bounded affine loop iterations.
+    "affine_loop_dependence": True,
+
     # Reuse a load proven available on every incoming edge.
     "cross_block_load_forwarding": True,
 
@@ -167,6 +190,9 @@ OPTIMIZATIONS = {
 
     # Revisit private byte and pointer facts once counted loops are expanded.
     "post_unroll_private_memory_folding": True,
+
+    # Eliminate matching byte encodes and decodes on unobserved local buffers.
+    "private_endian_buffers": True,
 
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
@@ -311,8 +337,16 @@ OPTIMIZATIONS = {
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
+    # Elide writes of proven identical values in physical registers.
+    "reuse_register_values": True,
+
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
+
+    # Compare inline materializations and shared words after final layout.
+    "compare_literal_costs": True,
+    # Keep wide immediates and relocated operands in reachable low memory.
+    "low_literal_pool": True,
 
     # Load provably far BSS addresses through the reachable literal pool.
     "wide_bss_address_pool": True,
@@ -351,6 +385,9 @@ OPTIMIZATIONS = {
     # Convert supported single-parameter associative self-recursive reductions
     # (for example factorial) into accumulator loops.
     "self_reduction_loop_lowering": True,
+
+    # Replace eligible unsigned affine sums with word arithmetic.
+    "closed_form_affine_reductions": True,
 
     # Interpret pure direct calls whose arguments are compile-time constants.
     # Nested call towers are supported; recursion and observable effects reject
@@ -435,6 +472,10 @@ def enabled(name):
 def checked_setting(name, value):
     if name not in OPTIMIZATIONS:
         raise ValueError(f"unknown optimization {name!r}")
+    if name == "growth_order":
+        if value not in ("benefit-per-byte", "unroll-first", "inline-first"):
+            raise ValueError("growth_order requires benefit-per-byte, unroll-first or inline-first")
+        return value
     kind = type(OPTIMIZATIONS[name])
     if kind is bool:
         if isinstance(value, str) and value.lower() in ("true", "false"):

@@ -11,6 +11,10 @@ from unittest.mock import patch
 from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
+from symphony.middle.analysis.scalar_evolution import monotone_trip_count
+from symphony.middle.analysis.memory import MemoryLocations, Region, summarize_effects
+from symphony.middle.analysis.dependence import LoopAccess
+from symphony.middle.ssa.loop_memory import forward_available_loads
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
 from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
@@ -43,6 +47,7 @@ from symphony.middle.ssa import (
     lower_self_tail_calls_to_loops,
     pair_unsigned_divmod,
 )
+from symphony.middle.ssa.induction_planner import carry_constant_products
 from symphony.middle.ssa.induction import scale_bounded_inductions
 from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.middle.ssa.destruct import _sequentialize
@@ -78,6 +83,119 @@ class RoundTripTests(unittest.TestCase):
             exact_trip_count(0, 1, "<", 402, UINT, simulation_limit=32),
             None,
         )
+
+    def test_monotone_trip_count_requires_a_non_wrapping_exit(self):
+        self.assertEqual(monotone_trip_count(2, 3, "<=", 8, UINT), (2, 3, 11))
+        self.assertEqual(monotone_trip_count(5, -2, ">", -1, INT), (5, 3, -1))
+        self.assertEqual(monotone_trip_count(5, 1, "<", 3, UINT), (5, 0, 5))
+        self.assertIsNone(monotone_trip_count(0xfffffffe, 2, "<", 0xffffffff, UINT))
+        self.assertIsNone(monotone_trip_count(1, -2, ">=", 0, UINT))
+
+    def test_memory_effects_are_projected_through_recursive_direct_calls(self):
+        leaf = FunctionIR("leaf", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), pointer(UINT), (1, "p")),
+            Instruction("const", 1, (), UINT, 7),
+            Instruction("store", args=(0, 1), type=UINT),
+            Instruction("direct_call", args=(0,), extra="leaf"),
+            Instruction("return"),
+        ])], 2)
+        caller = FunctionIR("caller", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), pointer(UINT), (1, "a")),
+            Instruction("param", 1, (), pointer(UINT), (2, "b")),
+            Instruction("direct_call", args=(1,), extra="leaf"),
+            Instruction("return"),
+        ])], 2)
+        unknown = FunctionIR("unknown", [], [], [BasicBlock("entry", [
+            Instruction("direct_call", extra="foreign"),
+            Instruction("return"),
+        ])])
+        effects = summarize_effects(ModuleIR([], [caller, leaf, unknown]))
+        self.assertEqual(effects["leaf"].writes, {Region("param", 0, None, None)})
+        self.assertEqual(effects["caller"].writes, {Region("param", 1, None, None)})
+        self.assertEqual(effects["caller"].reads, set())
+        self.assertEqual(effects["unknown"].writes, {None})
+        self.assertFalse(effects["unknown"].pure)
+
+    def test_load_motion_and_forwarding_preserve_overlapping_writes(self):
+        for store in ("a", "b"):
+            source = f"""
+                int a, b;
+                int main(void) {{
+                    int sum = 0;
+                    for (int i = 0; i < 10; ++i) {{
+                        sum += a;
+                        {store} = i;
+                        sum += a;
+                    }}
+                    return sum;
+                }}
+            """
+            module = _build(source)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(forward_available_loads(function, memory=memory), store == "b")
+            self.assertEqual(hoist_loop_invariants(function, memory=memory), store == "b")
+            verify(function)
+
+    def test_loop_dependence_uses_stride_byte_width_and_iteration_distance(self):
+        even = LoopAccess(Region("local", "buf", 0, 1), 2, 8)
+        odd = LoopAccess(Region("local", "buf", 1, 1), 2, 8)
+        shifted = LoopAccess(Region("local", "buf", 2, 1), 2, 8)
+        narrow_word = LoopAccess(Region("local", "buf", 0, 2), 2, 8)
+        self.assertFalse(even.may_overlap(odd))
+        self.assertTrue(narrow_word.may_overlap(odd))
+        self.assertTrue(even.may_overlap(shifted))
+        self.assertFalse(even.may_overlap(shifted, distance=0))
+        self.assertTrue(even.may_overlap(shifted, distance=-1))
+        self.assertFalse(even.may_overlap(shifted, distance=1))
+
+    def test_affine_loop_dependence_hoists_past_disjoint_indexed_stores(self):
+        for offset in (0, 1):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned char buffer[9];
+                    unsigned int sum = 0;
+                    buffer[0] = 3;
+                    for (unsigned int i = 0; i < 8; ++i) {{
+                        sum += buffer[0];
+                        buffer[i + {offset}] = i;
+                    }}
+                    return sum;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(hoist_loop_invariants(function, memory=memory), offset == 1)
+            verify(function)
+
+    def test_forward_load_past_disjoint_bounded_index_store(self):
+        for offset in (0, 1):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned char buffer[9];
+                    unsigned int sum = 0;
+                    buffer[0] = 3;
+                    for (unsigned int i = 0; i < 8; ++i) {{
+                        sum += buffer[0];
+                        buffer[i + {offset}] = i;
+                        sum += buffer[0];
+                    }}
+                    return sum;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(forward_available_loads(function, memory=memory), offset == 1)
+            verify(function)
 
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
         shallow = LoopTransformationCost(4, 1, 2, 2, 1)
@@ -280,6 +398,37 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(next(item for item in header.instructions if item.dst == 4).op, "copy")
         derived_phi = next(item for item in phis if item.dst != 3)
         self.assertEqual({label for label, _ in derived_phi.extra}, {"entry", "latch"})
+
+    def test_shared_stride_crosses_word_reinterpretations_only(self):
+        for cast_type in (UINT, CHAR):
+            with self.subTest(cast_type=cast_type):
+                first = Instruction("binary", 5, (4, 1), UINT, "*")
+                second = Instruction("binary", 6, (1, 4), UINT, "*")
+                function = FunctionIR("stride", [], [], [
+                    BasicBlock("entry", [Instruction("const", 0, (), INT, 7),
+                                         Instruction("const", 1, (), UINT, 13),
+                                         Instruction("const", 2, (), INT, 3),
+                                         Instruction("jump", extra="header")]),
+                    BasicBlock("header", [
+                        Instruction("phi", 3, (), INT, (("entry", 0), ("latch", 7))),
+                        Instruction("cast", 4, (3,), cast_type), first, second,
+                        Instruction("branch_if", None, (3,), INT, (False, "exit")),
+                    ]),
+                    BasicBlock("latch", [Instruction("binary", 7, (3, 2), INT, "-"),
+                                         Instruction("jump", extra="header")]),
+                    BasicBlock("exit", [Instruction("return", None, (6,), UINT)]),
+                ], 8)
+                carry_constant_products(function)
+                verify(function)
+                if cast_type == CHAR:
+                    self.assertEqual([first.extra, second.extra], ["*", "*"])
+                else:
+                    self.assertEqual((first.op, second.op), ("copy", "copy"))
+                    self.assertEqual(first.args, second.args)
+                    latch = function.blocks[2].instructions
+                    self.assertTrue(any(i.op == "const" and i.extra == 39 for i in latch))
+                    self.assertTrue(any(i.op == "binary" and i.extra == "-"
+                                        and i.args[0] == first.args[0] for i in latch))
 
     def test_induction_recurrence_preserves_addition_of_negative_step(self):
         function = FunctionIR(
@@ -945,6 +1094,26 @@ class OptimizationTests(unittest.TestCase):
                 self.assertEqual(pressure.call_count, 1)
         finally:
             OPTIMIZATIONS["loop_register_budget"] = old
+
+    def test_divmod_distinguishes_different_or_overwritten_local_bytes(self):
+        for other, write, expected in ((0, "", True), (1, "", False),
+                                       (0, "data[0] = 81;", False)):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned int data[2];
+                    unsigned int divisor = 7;
+                    data[0] = 20;
+                    data[1] = 34;
+                    unsigned int r = data[0] % divisor;
+                    {write}
+                    return r + data[{other}] / divisor;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            self.assertEqual(pair_unsigned_divmod(function), expected)
+            verify(function)
 
     def test_divmod_rewrite_does_not_rebuild_unchanged_later_blocks(self):
         later = [Instruction("return", None, (0,), UINT)]

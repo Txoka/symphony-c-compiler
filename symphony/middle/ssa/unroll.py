@@ -2,6 +2,7 @@
 
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
+from ..analysis.scalar_evolution import counted_range
 from ..ir import BasicBlock, Instruction
 from .evaluate import _safe_binary
 from .sccp import _fold_unary, _normalize
@@ -331,6 +332,16 @@ def _fixed_trip_plan(cfg, loop, phis, preheader, definitions, def_block, limit):
         if None in updates or len(updates) != 1:
             return None
         incoming[phi.dst] = (sources[preheader], updates.pop())
+
+    proof = counted_range(cfg, loop, definitions)
+    if proof is not None and proof[1].exact:
+        count = proof[1].max_iterations
+        if count > limit:
+            return None
+        header = cfg.by_label[loop.header]
+        body, = (label for label in header.successors if label in loop.blocks)
+        exit_label, = (label for label in header.successors if label not in loop.blocks)
+        return count, body if count else None, exit_label
 
     cache = {}
 

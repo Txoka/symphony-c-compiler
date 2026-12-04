@@ -25,7 +25,7 @@ def _assembly_names(symbols):
     return names
 
 
-def render_assembly(image, text_size, control_targets, link_targets):
+def render_assembly(image, text_size, control_targets, link_targets, text_start=0):
     target = image.target
     origin = 0 if target.pic else target.load_address
     names = _assembly_names(image.symbols)
@@ -39,7 +39,14 @@ def render_assembly(image, text_size, control_targets, link_targets):
         "// .text",
         "// .globl _start",
     ]
-    for offset, mnemonic, operands in decode_text(image.binary[:text_size], target):
+    if text_start:
+        lines.append(f"    jmp {origin + text_start:#x}")
+        width = target.asm_data_bits // 8
+        for offset in range(4, text_start, width):
+            chunk = image.binary[offset:min(text_start, offset + width)]
+            lines.append(f"    U{8 * len(chunk)} 0x{chunk.hex()}")
+    for offset, mnemonic, operands in decode_text(image.binary[text_start:text_size], target):
+        offset += text_start
         lines.extend(f"{label}:" for label in labels.get(offset, ()))
         symbol = control_targets.get(offset)
         comment = ""
