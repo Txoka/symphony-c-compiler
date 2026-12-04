@@ -10,6 +10,7 @@ a copy thereof).  An unproven store or call is a full memory barrier.
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..ir import Instruction
+from .optimizations import enabled
 
 
 MEMORY_BARRIERS = {
@@ -134,6 +135,255 @@ def _eliminate_redundant_memory(function, cfg, labels):
             if id(instruction) not in dead_stores
         ]
         changed = True
+    return changed
+
+
+def forward_available_loads(function):
+    """Reuse an available nonvolatile load across control-flow edges."""
+    cfg = build_cfg(function)
+    definitions = {
+        item.dst: item for block in cfg.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    keys = {}
+    wide_indexed_loads = enabled("forward_indexed_word_loads")
+
+    def address_key(value):
+        if value in keys:
+            return keys[value]
+        item = definitions.get(value)
+        result = ("ssa", value)
+        if item is not None:
+            if item.op in ("local_addr", "global_addr", "const"):
+                result = (item.op, item.extra, item.type.size)
+            elif item.op == "copy":
+                result = address_key(item.args[0])
+            elif wide_indexed_loads and item.op == "cast":
+                result = ("cast", item.type, address_key(item.args[0]))
+            elif item.op == "binary" and item.extra in ("+", "-", "*", "<<"):
+                result = (
+                    item.extra, item.type.kind, item.type.size, item.type.signed,
+                    tuple(address_key(arg) for arg in item.args),
+                )
+        keys[value] = result
+        return result
+
+    outgoing = {}
+    changed = False
+    for label in build_dominator_tree(cfg).order:
+        block = cfg.by_label[label]
+        available = {}
+        # An unvisited backedge may contain a store, so its header gets no
+        # incoming facts. At a join the same load must reach from every edge.
+        if block.predecessors and all(p in outgoing for p in block.predecessors):
+            first, *others = (outgoing[p] for p in block.predecessors)
+            available = {
+                key: value for key, value in first.items()
+                if all(facts.get(key) == value for facts in others)
+            }
+        for index, item in enumerate(block.instructions):
+            if item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
+                available.clear()
+            if item.op != "load" or "volatile" in item.type.qualifiers:
+                continue
+            address = address_key(item.args[0])
+            # An indexed word reload also repeats address generation, so
+            # restrict word forwarding to addresses with that extra cost.
+            if item.type.size >= 4 and not (
+                wide_indexed_loads and address[0] == "+"
+                and any(operand[0] in ("<<", "*") for operand in address[-1])
+            ):
+                continue
+            key = address, item.type
+            previous = available.get(key)
+            # For word loads require a join: the saved address work is
+            # then paid on every predecessor, rather than one branch only.
+            if (
+                previous is not None and previous[0] != label
+                and (item.type.size < 4 or len(block.predecessors) > 1)
+            ):
+                block.instructions[index] = Instruction(
+                    "copy", item.dst, (previous[1],), item.type,
+                )
+                changed = True
+            else:
+                available[key] = label, item.dst
+        outgoing[label] = available
+    return changed
+
+
+def promote_single_store_locals(function):
+    """Replace a private scalar slot initialized by one dominating store."""
+    cfg = build_cfg(function)
+    dominators = build_dominator_tree(cfg)
+    local_types = {
+        symbol.key: symbol.type for symbol in function.locals
+        if symbol.type.kind in ("int", "bool", "pointer")
+        and "volatile" not in symbol.type.qualifiers
+    }
+    addresses, uses, definitions = {}, {}, {}
+    for block in cfg.blocks:
+        for index, item in enumerate(block.instructions):
+            if item.dst is not None:
+                definitions[item.dst] = item
+            if item.op == "local_addr" and item.extra in local_types:
+                addresses.setdefault(item.extra, []).append(item.dst)
+            operands = (
+                ((None, value) for _, value in item.extra) if item.op == "phi"
+                else enumerate(item.args)
+            )
+            for position, value in operands:
+                uses.setdefault(value, []).append((block.label, index, item, position))
+
+    edits = {}
+    for symbol, values in addresses.items():
+        accesses = [use for value in values for use in uses.get(value, ())]
+        if any(position != 0 or item.op not in ("store", "load")
+               or item.type != local_types[symbol] or block not in dominators.idom
+               for block, _, item, position in accesses):
+            continue
+        stores = [(block, index, item) for block, index, item, _ in accesses if item.op == "store"]
+        if len(stores) != 1:
+            continue
+        store_block, store_index, store = stores[0]
+        source = store.args[1]
+        if definitions.get(source) is None or definitions[source].type != store.type:
+            continue
+        loads = [(block, index, item) for block, index, item, _ in accesses if item.op == "load"]
+        if not all(dominators.dominates(store_block, block) and
+                   (block != store_block or index > store_index)
+                   for block, index, _ in loads):
+            continue
+        edits[id(store)] = None
+        for _, _, item in loads:
+            edits[id(item)] = Instruction("copy", item.dst, (source,), item.type)
+    if edits:
+        for block in cfg.blocks:
+            block.instructions = [
+                replacement for item in block.instructions
+                if (replacement := edits.get(id(item), item)) is not None
+            ]
+    return bool(edits)
+
+
+def fold_private_aggregate_fields(function, *, across_edges=False):
+    """Propagate known bytes of small, nonescaping aggregate locals."""
+    sizes = {
+        symbol.key: symbol.type.size for symbol in function.locals
+        if symbol.type.kind in ("array", "struct", "union")
+        and 0 < symbol.type.size <= 64 and "volatile" not in symbol.type.qualifiers
+    }
+    if not sizes:
+        return False
+    definitions = {
+        item.dst: item for block in function.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    constants = {value: item.extra for value, item in definitions.items() if item.op == "const"}
+    addresses = {}
+    derived = {}
+    while True:
+        before = len(addresses)
+        for value, item in definitions.items():
+            if value in addresses:
+                continue
+            if item.op == "local_addr" and item.extra in sizes:
+                addresses[value] = item.extra, 0
+            elif item.op == "copy" and item.args[0] in addresses:
+                addresses[value] = addresses[item.args[0]]
+                derived[value] = item.args[0]
+            elif item.op == "binary" and item.extra in ("+", "-") and item.type.size == 4:
+                left, right = item.args
+                if item.extra == "+" and right in addresses:
+                    left, right = right, left
+                if left in addresses and right in constants:
+                    symbol, offset = addresses[left]
+                    delta = constants[right]
+                    addresses[value] = symbol, offset + (delta if item.extra == "+" else -delta)
+                    derived[value] = left
+        if len(addresses) == before:
+            break
+
+    unsafe = set()
+    for block in function.blocks:
+        for item in block.instructions:
+            operands = (
+                ((None, value) for _, value in item.extra) if item.op == "phi"
+                else enumerate(item.args)
+            )
+            for position, value in operands:
+                if value not in addresses or derived.get(item.dst) == value:
+                    continue
+                symbol, offset = addresses[value]
+                if position == 0 and item.op in ("load", "store", "zero"):
+                    width = item.extra if item.op == "zero" else item.type.size
+                    if 0 <= offset <= sizes[symbol] - width and (
+                        item.op == "zero" or "volatile" not in item.type.qualifiers
+                    ):
+                        continue
+                unsafe.add(symbol)
+
+    changed = False
+    read = set()
+    outgoing = {}
+    if across_edges:
+        cfg = build_cfg(function)
+        order = build_dominator_tree(cfg).order
+        visited = set(order)
+        blocks = [cfg.by_label[label] for label in order]
+        blocks.extend(block for block in function.blocks if block.label not in visited)
+    else:
+        blocks = function.blocks
+    for block in blocks:
+        known = {}
+        if across_edges and block.predecessors and all(p in outgoing for p in block.predecessors):
+            first, *others = (outgoing[p] for p in block.predecessors)
+            for symbol, data in first.items():
+                known[symbol] = {
+                    byte: value for byte, value in data.items()
+                    if all(state.get(symbol, {}).get(byte) == value for state in others)
+                }
+        for index, item in enumerate(block.instructions):
+            if item.op not in ("load", "store", "zero") or item.args[0] not in addresses:
+                continue
+            symbol, offset = addresses[item.args[0]]
+            if symbol in unsafe:
+                continue
+            width = item.extra if item.op == "zero" else item.type.size
+            data = known.setdefault(symbol, {})
+            span = range(offset, offset + width)
+            if item.op == "zero":
+                data.update(dict.fromkeys(span, 0))
+            elif item.op == "store":
+                value = constants.get(item.args[1])
+                if value is None or item.type.kind != "int":
+                    for byte in span:
+                        data.pop(byte, None)
+                else:
+                    value &= (1 << (width * 8)) - 1
+                    data.update(zip(span, value.to_bytes(width, "big")))
+            elif item.type.kind == "int" and all(byte in data for byte in span):
+                value = int.from_bytes(bytes(data[byte] for byte in span), "big", signed=item.type.signed)
+                block.instructions[index] = Instruction("const", item.dst, (), item.type, value)
+                constants[item.dst] = value
+                changed = True
+            else:
+                read.add(symbol)
+        if across_edges:
+            outgoing[block.label] = known
+
+    removable = sizes.keys() - unsafe - read
+    if removable:
+        for block in function.blocks:
+            remaining = [
+                item for item in block.instructions
+                if not (
+                    item.op in ("store", "zero") and item.args[0] in addresses
+                    and addresses[item.args[0]][0] in removable
+                )
+            ]
+            changed |= len(remaining) != len(block.instructions)
+            block.instructions = remaining
     return changed
 
 

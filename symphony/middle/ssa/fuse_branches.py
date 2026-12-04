@@ -1,6 +1,7 @@
 """Fuse single-use comparison values into conditional branches."""
 
 from ..ir import INVERT_COMPARISON, BasicBlock, Instruction
+from ..model import INT
 
 
 _COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
@@ -127,3 +128,61 @@ def fuse_comparison_branches(function):
         for block in blocks
     ]
     return True
+
+
+def fuse_sign_bit_branches(function):
+    """Use a signed comparison for a branch testing only the word sign bit."""
+    definitions = {
+        item.dst: item for block in function.blocks for item in block.instructions
+        if item.dst is not None
+    }
+
+    def constant(value):
+        item = definitions.get(value)
+        return item.extra if item is not None and item.op == "const" else None
+
+    changed = False
+    for block in function.blocks:
+        rewritten = []
+        for item in block.instructions:
+            if item.op == "branch_if":
+                (value,) = item.args
+                zero = None
+                nonzero, target = item.extra
+            elif item.op == "cbranch_if" and item.extra[0] in ("==", "!="):
+                value, zero = item.args
+                if constant(value) == 0:
+                    value, zero = zero, value
+                if constant(zero) != 0:
+                    rewritten.append(item)
+                    continue
+                condition, target = item.extra
+                nonzero = condition == "!="
+            else:
+                rewritten.append(item)
+                continue
+
+            mask = definitions.get(value)
+            if (
+                mask is None or mask.op != "binary" or mask.extra != "&"
+                or not mask.type.integer or mask.type.size != 4
+            ):
+                rewritten.append(item)
+                continue
+            source, bit = mask.args
+            if constant(source) in (0x80000000, -0x80000000):
+                source, bit = bit, source
+            if constant(bit) not in (0x80000000, -0x80000000):
+                rewritten.append(item)
+                continue
+            if zero is None:
+                zero = function.values
+                function.values += 1
+                rewritten.append(Instruction("const", zero, (), INT, 0))
+            rewritten.append(Instruction(
+                "cbranch_if", args=(source, zero), type=INT,
+                extra=("<" if nonzero else ">=", target),
+            ))
+            changed = True
+        block.instructions = rewritten
+    return changed

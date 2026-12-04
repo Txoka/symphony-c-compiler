@@ -48,6 +48,35 @@ def _step_from(definition, induction_value, constants, resolve):
     return None
 
 
+def _matching_scaled_addresses(cfg, loop, original, index, base, scale,
+                               definitions, constants, resolve):
+    """Find address expressions computing the same bits from one index."""
+    operator, operand, type_ = scale
+    for block in cfg.blocks:
+        if block.label not in loop.blocks:
+            continue
+        for item in block.instructions:
+            if (
+                item is original or item.op != "binary" or item.extra != "+"
+                or item.type != original.type
+            ):
+                continue
+            left, right = map(resolve, item.args)
+            if right == base:
+                left, right = right, left
+            offset = definitions.get(right)
+            if (
+                left != base or offset is None or offset.op != "binary"
+                or offset.extra != operator or offset.type != type_
+            ):
+                continue
+            lhs, rhs = (resolve(value, representation=True) for value in offset.args)
+            if operator == "*" and rhs == index:
+                lhs, rhs = rhs, lhs
+            if lhs == index and rhs in constants and constants[rhs] == constants[operand]:
+                yield item
+
+
 def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
     """Turn loop-local ``base + induction_phi`` expressions into recurrences."""
     changed = False
@@ -208,6 +237,25 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
                             continue
                         if scale is None and scaled_only:
                             continue
+                        equivalent = [instruction]
+                        replaces_base = False
+                        if scale is not None and enabled("shared_scaled_address_recurrences"):
+                            equivalent.extend(_matching_scaled_addresses(
+                                cfg, loop, instruction, phi.dst, base, scale,
+                                definitions, constants, resolve,
+                            ))
+                            if len(equivalent) > 1:
+                                # Reusing a cursor costs no extra live word
+                                # when these sites were the base's only uses.
+                                replaced = {id(item) for item in equivalent}
+                                replaces_base = all(
+                                    id(item) in replaced
+                                    for block in cfg.blocks for item in block.instructions
+                                    if base in (
+                                        tuple(value for _, value in item.extra)
+                                        if item.op == "phi" else item.args
+                                    )
+                                )
                         if scale is not None and (constant_bounded or representation_cast):
                             if constant_bounded and not enabled("loop_profitability"):
                                 continue
@@ -262,13 +310,13 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
                                     trip_count=trip_count,
                                     loop_depth=depth,
                                     setup=2,
-                                    before_each=2,
+                                    before_each=2 * len(equivalent) if replaces_base else 2,
                                     after_each=1,
-                                    pressure=1,
-                                    pressure_each=max(
-                                        0,
-                                        pressure_peak + 1
-                                        - enabled("loop_register_budget"),
+                                    pressure=0 if replaces_base else 1,
+                                    pressure_each=(
+                                        0 if replaces_base else max(
+                                            0, pressure_peak + 1 - enabled("loop_register_budget"),
+                                        )
                                     ),
                                 )
                                 if not profitable(
@@ -283,7 +331,7 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
                         if not dominators.dominates(base_block, preheader):
                             continue
                         rewrite = (loop, header, preheader, phi, entry_value, updates,
-                                   instruction, base, scale)
+                                   equivalent if replaces_base else [instruction], base, scale)
                         break
                     if rewrite is not None:
                         break
@@ -295,7 +343,8 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
         if rewrite is None:
             return changed
 
-        loop, header, preheader, phi, entry_value, updates, derived, base, scale = rewrite
+        loop, header, preheader, phi, entry_value, updates, derived_addresses, base, scale = rewrite
+        derived = derived_addresses[0]
         entry_address = function.values
         function.values += 1
         address_phi = function.values
@@ -360,13 +409,13 @@ def reduce_induction_strength(function, allow_scaled=False, scaled_only=False):
                 tuple(sorted(phi_operands, key=lambda pair: pair[0])),
             ),
         )
+        replaced = {id(item) for item in derived_addresses}
         for block in function.blocks:
             for index, instruction in enumerate(block.instructions):
-                if instruction is derived:
+                if id(instruction) in replaced:
                     block.instructions[index] = Instruction(
-                        "copy", derived.dst, (address_phi,), derived.type
+                        "copy", instruction.dst, (address_phi,), instruction.type
                     )
-                    break
         changed = True
 
 
@@ -542,3 +591,63 @@ def convert_pointer_limit_loops(function):
                 predicate.type = pointer_phi.type
                 return True
     return False
+
+
+def merge_equal_inductions(function):
+    """Share loop phis with equal initial values and equal steps on every latch."""
+    cfg = build_cfg(function)
+    definitions = {
+        item.dst: item for block in cfg.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    constants = {
+        value: item.extra for value, item in definitions.items()
+        if item.op == "const"
+    }
+
+    def resolve(value):
+        while value in definitions and definitions[value].op == "copy":
+            value = definitions[value].args[0]
+        return value
+
+    changed = False
+    for loop in find_natural_loops(build_dominator_tree(cfg)):
+        header = cfg.by_label[loop.header]
+        signatures = {}
+        copies = {}
+        for phi in header.instructions:
+            if phi.op != "phi" or not phi.type.integer:
+                continue
+            signature = {}
+            for predecessor, incoming in phi.extra:
+                value = resolve(incoming)
+                if value is None:
+                    break
+                if predecessor not in loop.blocks:
+                    signature[predecessor] = (
+                        ("constant", constants[value]) if value in constants else ("value", value)
+                    )
+                else:
+                    update = _step_from(definitions.get(value), phi.dst, constants, resolve)
+                    if update is None:
+                        break
+                    operator, operand = update
+                    step = constants[operand]
+                    signature[predecessor] = ("step", step if operator == "+" else -step)
+            else:
+                key = phi.type, tuple(sorted(signature.items()))
+                first = signatures.setdefault(key, phi.dst)
+                if first != phi.dst:
+                    copies[phi.dst] = Instruction("copy", phi.dst, (first,), phi.type)
+        if copies:
+            header.instructions = [
+                item for item in header.instructions if item.dst not in copies
+            ]
+            position = next(
+                (i for i, item in enumerate(header.instructions)
+                 if item.op not in ("label", "phi")),
+                len(header.instructions),
+            )
+            header.instructions[position:position] = copies.values()
+            changed = True
+    return changed

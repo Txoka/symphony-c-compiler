@@ -11,6 +11,15 @@ cannot be disabled through this registry.
 """
 
 OPTIMIZATIONS = {
+    # Keep a call result eligible for volatile registers at its definition.
+    "accurate_call_result_liveness": True,
+
+    # Model hard-register conflicts from per-instruction call clobbers.
+    "explicit_call_register_constraints": True,
+
+    # Prefer the ABI return register for a result immediately tested or returned.
+    "short_lived_return_registers": True,
+
     # Fold constants through reachable CFG paths, simplify constant branches,
     # and discard infeasible edges using sparse conditional constant propagation.
     "sccp": True,
@@ -24,8 +33,14 @@ OPTIMIZATIONS = {
     # Apply no-growth integer identities such as x+0, x*1, and self-comparisons.
     "algebraic_simplification": True,
 
+    # Let byte and halfword stores discard high bits of integer operands.
+    "narrow_store_truncation": True,
+
     # Replace multiply/divide/remainder by powers of two with shifts or masks.
     "strength_reduction": True,
+
+    # Replace multiplication by two signed powers of two with shifts and an add/sub.
+    "two_term_constant_multiplication": True,
 
     # Move computations proven invariant and safe from loop bodies to preheaders.
     "loop_invariant_hoisting": True,
@@ -39,6 +54,15 @@ OPTIMIZATIONS = {
 
     # Extend induction reduction to scaled/indexed address expressions.
     "scaled_induction_strength_reduction": True,
+
+    # Share a scaled cursor when identical address sites are the base’s only uses.
+    "shared_scaled_address_recurrences": True,
+
+    # Share equal induction values across all loop entry and latch edges.
+    "equivalent_induction_merging": True,
+
+    # Derive nearby scaled addresses from an already computed base cursor.
+    "affine_address_base_sharing": True,
 
     # Let scaled-induction matching look through integer casts that preserve
     # all bits (same width, signedness-only change).
@@ -84,6 +108,21 @@ OPTIMIZATIONS = {
     # Perform the same conservative exact-address memory forwarding outside loops.
     "straight_line_memory_forwarding": True,
 
+    # Reuse a load proven available on every incoming edge.
+    "cross_block_load_forwarding": True,
+
+    # Forward indexed word loads across a join if all incoming paths agree.
+    "forward_indexed_word_loads": True,
+
+    # Promote nonescaping scalar slots initialized once after calls are inlined.
+    "post_inline_private_slot_promotion": True,
+
+    # Propagate bytes in small, nonescaping aggregate locals after inlining.
+    "private_aggregate_field_folding": True,
+
+    # Merge known private-object bytes across CFG edges and revisit folded fields.
+    "private_aggregate_cfg_folding": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,
@@ -92,10 +131,16 @@ OPTIMIZATIONS = {
     # original comparison predicate.
     "comparison_zero_test_fusion": True,
 
+    # Use signed branches to test the high bit of a machine word.
+    "sign_bit_branch_fusion": True,
+
     # Combine matching unsigned remainder and quotient operations into one
     # __dyn_udivmod_pair call. The alias-aware policy below only affects how
     # far this enabled matcher may search.
     "paired_divmod": True,
+
+    # Use the divisor sign-bit guard to bound both parallel shift recurrences.
+    "unsigned_divisor_shift_guard": True,
 
     # Allow paired_divmod to cross stores proven to target distinct local
     # objects. False makes every intervening store stop the matcher.
@@ -130,6 +175,36 @@ OPTIMIZATIONS = {
     # Share a spill slot among compatible values in a copy-related group.
     "spill_slot_coalescing": True,
 
+    # Reuse the producer for a reload directly following a spill.
+    "adjacent_spill_forwarding": True,
+
+    # Exchange a hot spill with an interfering register web used outside loops.
+    "hot_spill_exchange": True,
+
+    # Compare degree-first coloring with coloring ordered by loop-weighted uses.
+    "loop_weighted_register_allocation": True,
+
+    # Use the saved (or unneeded) link register for spills between calls.
+    "link_register_hot_spills": True,
+
+    # Let device operations use allocated register operands directly.
+    "direct_device_operands": True,
+
+    # Use allocated registers for comparisons whose Boolean result is consumed.
+    "allocated_comparison_operands": True,
+
+    # Materialize a nonzero test using integer ALU operations instead of branches.
+    "branchless_nonzero_materialization": True,
+
+    # Combine a rematerialized frame address with its constant field offset.
+    "folded_frame_addresses": True,
+
+    # Use direct wide stores for small, suitably aligned local zero fills.
+    "small_aligned_zeroing": True,
+
+    # Recognize counted local zero fills and use the widest aligned stores.
+    "local_zero_fill_idioms": True,
+
     # Reuse free argument registers for leaf values clear of lowering scratch.
     "leaf_argument_register_reuse": True,
 
@@ -138,6 +213,18 @@ OPTIMIZATIONS = {
 
     # Rotate eligible loop backedges after register allocation.
     "loop_backedge_layout": True,
+
+    # Move a loop test to the latch when its initial outcome is known.
+    "known_entry_loop_rotation": True,
+
+    # Share a bottom test between entry and backedges for shift-to-zero loops.
+    "shift_countdown_loop_rotation": True,
+
+    # Share the entry and backedge comparison of unsigned memory stride loops.
+    "unsigned_stride_loop_rotation": True,
+
+    # Skip a rotated shift loop’s initial test for a bounded positive outer IV.
+    "positive_shift_countdown_entry": True,
 
     # Use SP-relative fixed frames and make the frame-pointer register available.
     "stack_pointer_frames": True,
@@ -154,11 +241,20 @@ OPTIMIZATIONS = {
     # Materialize Boolean results using single-instruction constants.
     "compact_boolean_materialization": True,
 
+    # Extract Boolean comparison results directly from the status word.
+    "compare_flag_extraction": True,
+
     # Resolve word constants with a zero low half using two instructions.
     "short_high_half_constants": True,
 
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
+
+    # Load provably far BSS addresses through the reachable literal pool.
+    "wide_bss_address_pool": True,
+
+    # Reuse a frame address in the same register across straight-line code.
+    "reuse_frame_address_registers": True,
 
     # Set up outgoing register arguments as parallel moves where possible.
     "parallel_call_arguments": True,
@@ -197,6 +293,9 @@ OPTIMIZATIONS = {
     # evaluation. The numeric setting immediately below bounds each attempt.
     "bounded_constant_call_evaluation": True,
 
+    # Revisit calls whose arguments became constant during inlining.
+    "post_inline_constant_call_evaluation": True,
+
     # Numeric slider: maximum total SSA instructions interpreted by one constant
     # call attempt, shared by the entire nested call tower. Zero disables every
     # attempt without disabling the pass itself. Must be a non-negative integer.
@@ -232,10 +331,16 @@ OPTIMIZATIONS = {
     # eligible trivial runtime forwarding wrappers.
     "single_call_inlining": True,
 
+    # Clone small acyclic leaves called twice in one caller.
+    "same_caller_leaf_inlining": True,
+
     # Guard single-call inlining of a loop callee inside a caller loop using
     # caller-live-at-call plus callee peak-live pressure. False disables only
     # this guard, not inlining.
     "loop_pressure_aware_inlining": False,
+
+    # Account for loop bodies that will be inlined through a straight-line helper.
+    "transitive_loop_pressure_aware_inlining": True,
 
     # Numeric slider: maximum combined caller-live-at-call and callee peak-live
     # values accepted by loop_pressure_aware_inlining. Must be positive.

@@ -1,6 +1,7 @@
 """Power-of-two arithmetic reduction over persistent SSA."""
 
 from ..ir import BasicBlock, Instruction
+from .optimizations import enabled
 
 
 def reduce_strength(function):
@@ -30,7 +31,7 @@ def reduce_strength(function):
             operator = instruction.extra
             if operator == "*" and left_constant is not None and right_constant is None:
                 left, right = right, left
-                right_constant = left_constant
+                left_constant, right_constant = right_constant, left_constant
             replacement = None
             operand = None
             if operator == "*" and isinstance(right_constant, int):
@@ -50,9 +51,41 @@ def reduce_strength(function):
             ):
                 operand = right_constant.bit_length() - 1 if operator == "/" else right_constant - 1
                 operator = ">>" if instruction.extra == "/" else "&"
+            if (
+                enabled("two_term_constant_multiplication") and operator == "*"
+                and replacement is None and instruction.type.size == 4
+                and right_constant is not None and 1 < right_constant < (1 << 31)
+                and left_constant is None
+            ):
+                constant = right_constant
+                low = constant & -constant
+                high = constant - low
+                if high and high & (high - 1) == 0:
+                    combine = "+"
+                else:
+                    high = constant + low
+                    combine = "-" if high & (high - 1) == 0 else None
+                if combine is not None:
+                    terms = []
+                    for bit in (high, low):
+                        if bit == 1:
+                            terms.append(left)
+                            continue
+                        count, term = function.values, function.values + 1
+                        function.values += 2
+                        rewritten.extend((
+                            Instruction("const", count, (), instruction.type, bit.bit_length() - 1),
+                            Instruction("binary", term, (left, count), instruction.type, "<<"),
+                        ))
+                        terms.append(term)
+                    replacement = Instruction(
+                        "binary", instruction.dst, tuple(terms), instruction.type, combine,
+                    )
+
             if replacement is not None:
                 rewritten.append(replacement)
-                constants[instruction.dst] = replacement.extra
+                if replacement.op == "const":
+                    constants[instruction.dst] = replacement.extra
                 changed = True
             elif operand is not None:
                 value = function.values
