@@ -109,7 +109,7 @@ def compare_artifacts(before, after):
                             "before": old_workload, "after": new_workload})
         for metric in (
             "status", "error", "return_value", "observable_output_sha256",
-            "output_sha256",
+            "text_screen_sha256", "output_sha256",
         ):
             if old_measurement.get(metric) != new_measurement.get(metric):
                 changes.append({

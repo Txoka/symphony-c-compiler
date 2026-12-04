@@ -14,11 +14,13 @@ from tools.benchmark_history import (
     SCHEMA_VERSION,
     compare_artifacts,
     deterministic_json,
+    digest_bytes,
     git_provenance,
     read_artifact,
     write_artifact,
 )
 from tools.benchmark_examples import (
+    ROOT,
     artifact_display_path,
     gcc_build_command,
     failure_record,
@@ -27,6 +29,8 @@ from tools.benchmark_examples import (
     main as benchmark_main,
     root_relative,
     run_current,
+    run_gcc,
+    load_toolchain,
     scc_configuration,
 )
 
@@ -173,6 +177,23 @@ class BenchmarkHistoryTests(unittest.TestCase):
         )
         self.assertEqual(measurement["return_value"], 9)
         self.assertIsInstance(measurement["observable_output_sha256"], str)
+
+    @unittest.skipUnless((ROOT / ".cache/symphony-gcc/build-stage1/gcc/xgcc").is_file(),
+                         "target GCC is not installed")
+    def test_formatted_output_matches_the_text_screen_on_both_compilers(self):
+        source = """#include <stdio.h>
+            int main(void) {
+                printf("a"); printf("%d", 2);
+                printf("%s%x", "b", 12); printf("%d%u%c", -3, 4u, 65);
+                return 0;
+            }"""
+        expected = digest_bytes(b"a2bc-34A".ljust(96 * 40, b"\0"))
+        toolchain = load_toolchain()[0](ROOT / ".cache/symphony-gcc/build-stage1")
+        with tempfile.TemporaryDirectory() as tmp:
+            results = [run_current(source, (), 1_000_000),
+                       run_gcc(toolchain, source, "formats", (), "-O2", 1_000_000, Path(tmp))]
+        for result in results:
+            self.assertEqual(result["text_screen_sha256"], expected)
 
     def test_gcc_identity_allows_a_custom_prefix_without_gcc_source_checkout(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -15,3 +15,5 @@ changes.
 Changing the inputs, termination mode or frame window is reported as a workload change. Instruction deltas require matching workloads.
 
 The maintained suite uses the example inventory. In a Git checkout, extra local C files enter the coverage check when staged.
+
+Formatted output uses the target GCC runtime entry point for each argument count. Results include a digest of populated text-screen memory so changes to printed output are visible in comparisons.

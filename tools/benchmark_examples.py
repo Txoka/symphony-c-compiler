@@ -150,34 +150,19 @@ def run_current(source, inputs, max_steps, continuous=False, *, filename="<input
     else:
         return_value = _run(machine, halt, max_steps)
         instructions = machine.steps
-    measurement = {
-        "status": "ok",
-        "image_bytes": len(result.image.binary),
-        "instructions": instructions,
-        "return_value": return_value,
-        "observable_output_sha256": digest_values(machine.outputs),
-    }
-    if continuous:
-        measurement["frame_measurement"] = {
-            "warmup_frames": FRAME_WARMUP_COUNT,
-            "sample_frames": FRAME_SAMPLE_COUNT,
-            "first_measured_frame": FRAME_WARMUP_COUNT + 1,
-            "last_measured_frame": FRAME_WARMUP_COUNT + FRAME_SAMPLE_COUNT,
-            "instructions_per_frame": {
-                "numerator": instructions, "denominator": FRAME_SAMPLE_COUNT,
-            },
-        }
-    return measurement
+    return example_measurement(machine, result.image.symbols, len(result.image.binary),
+                               instructions, return_value, continuous)
 
 
 def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuous=False,
             *, include_dir=None):
     include_flags = (f"-I{include_dir}",) if include_dir is not None else ()
     objects = [toolchain.compile_and_assemble(
-        source, tmp, name=name, optimize=optimize, extra_flags=include_flags,
+        source, tmp, name=name, optimize=optimize,
+        extra_flags=(*include_flags, "-include", str(ROOT / "tools" / "benchmark_printf.h")),
     )]
     objects += toolchain.full_runtime_objects(tmp, optimize=optimize)
-    image, _symbols, entry = toolchain.link(objects, entry_symbol="main")
+    image, symbols, entry = toolchain.link(objects, entry_symbol="main")
     load_size = toolchain.last_load_size
     # Toolchain.run_image intentionally has no input argument because its test
     # cases mostly use pure programs; benchmarks need the emulator protocol.
@@ -197,13 +182,22 @@ def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuou
     # The GCC linker materializes virtual .bss as trailing zero bytes so the
     # emulator reserves its addresses.  Those bytes are not part of a load
     # image and dyncc's assume-zeroed mode does not serialize them either.
+    return example_measurement(machine, symbols, load_size, instructions, return_value, continuous)
+
+
+def example_measurement(machine, symbols, size, instructions, return_value, continuous):
     measurement = {
         "status": "ok",
-        "image_bytes": load_size,
+        "image_bytes": size,
         "instructions": instructions,
         "return_value": return_value,
         "observable_output_sha256": digest_values(machine.outputs),
     }
+    text_address = symbols.get("__dyn_printf_framebuffer")
+    if text_address is not None:
+        text = machine.memory[text_address:text_address + 96 * 40]
+        if any(text):
+            measurement["text_screen_sha256"] = digest_bytes(text)
     if continuous:
         measurement["frame_measurement"] = {
             "warmup_frames": FRAME_WARMUP_COUNT,
@@ -264,14 +258,14 @@ def selfhost_project_image():
 
 def run_selfhost_benchmark(persistent, max_steps):
     """Measure Python-generated stage 0 compiling the complete C compiler."""
-    stage0 = build_stage0(Target(
-        isa="symphony-ext", ram_size=1 << 24, bss_mode="assume-zeroed"
-    ))
+    target = Target(isa="symphony-ext", ram_size=1 << 24, bss_mode="assume-zeroed")
+    stage0 = build_stage0(target)
     stage1, steps = compile_stage(
         stage0.image.binary, persistent, 0, max_steps, True
     )
     return {
         "status": "ok",
+        "target": asdict(target),
         "compiler_bytes": len(stage0.image.binary),
         "output_bytes": len(stage1),
         "output_sha256": digest_bytes(stage1),
