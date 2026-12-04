@@ -1,5 +1,20 @@
 # Optimization roadmap
 
+Status audited against feature/strict-isa-presets at da26d6c. Checked items describe implemented scope. Unchecked items describe remaining extensions. Historical measurements refer to their original revisions.
+
+## Implemented since the earlier roadmap
+
+- [x] Apply alias-aware loop-invariant motion with conservative memory and call summaries.
+- [x] Analyze scalar evolution, loop dependence, interprocedural effects and supported affine closed-form reductions.
+- [x] Plan competing induction representations and place selected spills around regions.
+- [x] Preserve eligible trip counts and compare loop transformations using linked-image growth budgets.
+- [x] Schedule inlining and unrolling together, including eligible inline-then-unroll plans.
+- [x] Select call sites of small forwarding helpers and thread known predicates through private SSA continuations.
+- [x] Reuse proven register values and compare immediate materialization with shared literal pool loads.
+- [x] Place frequently called functions in low-address space and relax symbolic branches and loads.
+- [x] Record reproducible benchmark artifacts and compare matching workloads, including self-compilation.
+
+
 This tracks the standard optimization work proposed for Symphony C. Checked
 items are implemented. Partially checked sections describe the
 working subset and the remaining work explicitly.
@@ -431,8 +446,8 @@ Remaining work, in dependency and payoff order:
   already become ordinary `global_addr` values and compound through the fixed point.
 - [ ] Refine interprocedural alias summaries so passing an address to a known,
   non-writing callee does not unnecessarily disqualify immutable data.
-- [ ] Evaluate bounded side-effect-free loops and calls with known arguments.
-- [ ] Re-run SCCP, call-graph reachability, and dead-global elimination after each
+- [x] Evaluate supported bounded side-effect-free loops and calls with known arguments. Private evaluator memory remains open.
+- [x] Re-run SCCP, call-graph reachability, and dead-global elimination after
   successful compile-time evaluation.
 
 ## 6. Register allocation across control flow
@@ -442,27 +457,27 @@ Remaining work, in dependency and payoff order:
 - [x] Save and restore only the callee-saved registers selected by each function.
 - [ ] Retain SSA value identity through register allocation instead of lowering
   back to a move-heavy physical-register convention first.
-- [ ] Compute block-level liveness.
+- [x] Compute block-level liveness.
 - [ ] Allocate SSA values with a real linear-scan or interference-based allocator,
   selecting physical registers from operation and ABI constraints rather than
   funneling ordinary arithmetic through `r1` and `r2`.
-- [ ] Build live intervals or an interference graph.
-- [ ] Reuse registers for non-overlapping values.
+- [x] Build live intervals or an interference graph.
+- [x] Reuse registers for non-overlapping values.
 - [ ] Insert spills and reloads from allocator decisions, then resolve phi values
   and edge copies with parallel-copy lowering.
-- [ ] Use spill costs based on loop depth and use frequency.
-- [ ] Prefer caller-saved registers for values that do not cross calls.
+- [x] Use spill costs based on loop depth and use frequency.
+- [x] Prefer caller-saved registers for values that do not cross calls.
 - [x] Prefer `r3`-`r6` for selected values whose live ranges do not cross calls.
 - [x] Treat software multiply/divide/remainder operations as calls for liveness.
 - [x] Stage mixed argument sources safely and resolve register-only argument permutations in parallel.
 
 ## 7. Common-subexpression elimination
 
-- [ ] Reuse repeated arithmetic and address calculations.
-- [ ] Add local value numbering within basic blocks.
+- [x] Reuse repeated arithmetic and address calculations.
+- [x] Add local value numbering within basic blocks.
 - [ ] Add global value numbering after SSA construction.
-- [ ] Reuse loads only when conservative alias analysis proves it safe.
-- [ ] Invalidate memory expressions across stores, calls, and device intrinsics.
+- [x] Reuse loads only when conservative alias analysis proves it safe.
+- [x] Invalidate memory expressions across stores, calls, and device intrinsics.
 
 ## 8. Loop optimization
 
@@ -473,7 +488,9 @@ Remaining work, in dependency and payoff order:
 - [x] Remove proven redundant exact-address loop loads and stores.
 - [ ] Recognize count-down loops when they are cheaper for the target ISA.
 
-### GCC optimization techniques dyncc's own optimizer should adopt
+### Historical GCC loop investigation
+
+The following investigation predates the current SSA loop passes and allocator. Its measurements and claims describe that earlier revision. Current implementation and remaining scope are tracked in the checklist above and below.
 
 Verified by compiling `examples/primes.c` (sieve core, printf stripped),
 `examples/insertion_sort.c`, and `examples/pi.c`'s `div_small` (the
@@ -596,7 +613,7 @@ support), not adding a new runtime dependency.
 - [x] Re-run constant propagation, CFG cleanup, reachability, and dead-code elimination after inlining.
 - [x] Convert tail calls inside relocated callees back into calls to the outer
   continuation, then rerun tail-call and CFG cleanup in the global fixed point.
-- [ ] Limit recursive and mutually recursive inlining.
+- [x] Limit recursive and mutually recursive inlining.
 
 ## 10. Backend relaxation and peephole optimization
 
@@ -645,9 +662,9 @@ memory behavior.
 
 - [x] Add an exact final-image no-growth policy before enabling unrolling.
 - [x] Fully unroll very small loops with proven constant trip counts.
-- [ ] Optionally partially unroll larger fixed loops by factors such as two or four.
-- [x] Keep growth-oriented unrolling behind `unroll_no_code_growth = false`.
-- [x] Keep no-growth unrolling as the default.
+- [x] Partially unroll eligible fixed-trip loops by a factor of two.
+- [ ] Extend partial unrolling to additional factors and loop forms.
+- [x] Bound growth-oriented unrolling and inlining with the shared linked-image budget. The default growth limit is 10%.
 - [ ] Benchmark partial unrolling of the 32-round division loop; keep it rolled by default.
 
 ## Recursion and tail calls
