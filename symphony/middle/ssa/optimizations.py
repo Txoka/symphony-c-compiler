@@ -339,6 +339,9 @@ OPTIMIZATIONS = {
 
     # Load wide constants from a literal pool when an absolute load reaches them.
     "wide_constant_pool": True,
+
+    # Compare inline materializations and shared words after final layout.
+    "compare_literal_costs": True,
     # Keep wide immediates and relocated operands in reachable low memory.
     "low_literal_pool": True,
 

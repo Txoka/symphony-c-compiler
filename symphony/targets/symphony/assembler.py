@@ -2,6 +2,7 @@
 
 from bisect import bisect_left
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass, replace
 
 from ...middle.model import CompileError
@@ -53,6 +54,9 @@ class Assembler:
         self.link_targets = {}
         self.measurement_offsets = []
         self.text_start = 0
+        self.literal_candidates = []
+        self.compare_literals = (not target.pic and target.load_address <= 0xffff
+                                 and enabled("wide_constant_pool") and enabled("compare_literal_costs"))
         self.known_values = {}
         self.reuse_register_values = enabled("reuse_register_values")
 
@@ -96,11 +100,29 @@ class Assembler:
         if self.known_values.get(register) == value:
             return
         if label is None:
-            self.emit(isa.cheap_constant(register, value))
+            code = isa.cheap_constant(register, value)
+            if self.compare_literals and len(code) > 4:
+                self.literal_candidates.append(Fixup(
+                    len(self.code), "constant_load", f"@constant.{value:08x}",
+                    register, len(code), literal=value,
+                ))
+            self.emit(code)
         else:
             self.load_constant(register, value, label)
         if register and self.reuse_register_values:
             self.known_values[register] = value
+
+    def with_literal_slots(self, sites, *, inline_words=False):
+        """Try other relocations on the same text without repeating allocation."""
+        trial = copy(self)
+        existing = self.fixups
+        if inline_words:
+            # Numeric placeholders already contain the inline instructions.
+            # Symbolic fixups must still be resolved at their final addresses.
+            existing = [f for f in existing if f.kind != "constant_load" or f.literal_symbol is not None]
+        trial.fixups = sorted([*existing, *sites], key=lambda f: f.offset)
+        trial.link_targets = self.link_targets.copy()
+        return trial
 
     def emit_data(self, data):
         self.known_values.clear()
@@ -420,7 +442,7 @@ class Assembler:
                     target = load_address + labels[fixup.label] + fixup.addend
                     long_size = fixup.size - (link_saving if index in short_links else 0)
                     if pool and word_key(fixup) in pool:
-                        long_size -= 8  # One pool load replaces three immediate instructions.
+                        long_size -= fixup.size - 4 if fixup.kind == "constant_load" else 8
                     if sizes[index] and not 0 <= target <= 0xFFFF and sizes[index] != long_size:
                         sizes[index] = long_size
                         changed = True
@@ -502,7 +524,10 @@ class Assembler:
                     value = fixup.literal
                     if fixup.literal_symbol is not None:
                         value = load_address + labels[fixup.literal_symbol]
-                    encoded = self._word(fixup.register, value, slot)
+                    if slot is None and fixup.size == 8:
+                        encoded = isa.cheap_constant(fixup.register, value)
+                    else:
+                        encoded = self._word(fixup.register, value, slot)
             elif fixup.kind == "add_symbol":
                 if immediate:
                     encoded = isa.alu("add", fixup.register, fixup.source, target, True)
