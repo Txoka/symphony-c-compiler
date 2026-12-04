@@ -1,17 +1,13 @@
-"""Conservative redundant-memory elimination within straight-line blocks.
-
-SSA makes values immutable, but ordinary loads and stores still describe
-mutable memory.  Until the compiler grows MemorySSA or alias analysis, this
-pass only forwards facts through one straight-line block and only for addresses
-whose identity is proven from their SSA definition (a local/global address or
-a copy thereof).  An unproven store or call is a full memory barrier.
-"""
+"""Forward available loads and eliminate redundant memory operations."""
 
 from ..analysis.cfg import build_cfg
 from ..analysis.memory import instruction_writes
+from ..analysis.dependence import LoopAccess, indexed_loop_access
+from ..analysis.scalar_evolution import counted_range
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..ir import Instruction
 from .optimizations import enabled
+from .value_numbering import affine_word_values
 
 
 MEMORY_BARRIERS = {
@@ -170,9 +166,28 @@ def forward_available_loads(function, *, memory=None):
         keys[value] = result
         return result
 
+    tree = build_dominator_tree(cfg)
+    locations, summaries = memory if memory is not None else (None, None)
+    proofs = None
+    affine = None
+
+    def indexed_access(value, width, label):
+        nonlocal proofs, affine
+        if not enabled("affine_loop_dependence"):
+            return None
+        if proofs is None:
+            proofs = [proof for loop in find_natural_loops(tree)
+                      if (proof := counted_range(cfg, loop, definitions)) is not None]
+            affine = affine_word_values(definitions.get)[0]
+        for index, proof in proofs:
+            region = indexed_loop_access(value, width, label, index, proof, locations, affine)
+            if region is not None:
+                return region
+        return None
+
     outgoing = {}
     changed = False
-    for label in build_dominator_tree(cfg).order:
+    for label in tree.order:
         block = cfg.by_label[label]
         available = {}
         # An unvisited backedge may contain a store, so its header gets no
@@ -185,15 +200,20 @@ def forward_available_loads(function, *, memory=None):
             }
         for index, item in enumerate(block.instructions):
             if memory is not None and available:
-                locations, summaries = memory
                 writes = instruction_writes(item, locations, summaries)
-                if None in writes:
+                written = [LoopAccess(region, 0, 1) if region is not None else None
+                           for region in writes]
+                if (written == [None] and item.op in ("store", "zero")
+                        and "volatile" not in item.type.qualifiers):
+                    width = item.extra if item.op == "zero" else item.type.size
+                    written[0] = indexed_access(item.args[0], width, label)
+                if None in written:
                     available.clear()
-                elif writes:
+                elif written:
                     available = {
                         key: fact for key, fact in available.items()
                         if fact[2] is not None
-                        and all(not fact[2].overlaps(write) for write in writes)
+                        and all(not fact[2].may_overlap(write) for write in written)
                     }
             elif item.op in MEMORY_BARRIERS or item.op in ("store", "stack_restore"):
                 available.clear()
@@ -216,7 +236,8 @@ def forward_available_loads(function, *, memory=None):
             if previous is None:
                 forward = False
             elif previous[0] == label:
-                forward = word and local_word_loads
+                forward = ((word and local_word_loads)
+                           or (memory is not None and item.type.size < 4 and previous[2] is not None))
             else:
                 forward = item.type.size < 4 or (indexed and len(block.predecessors) > 1)
             if forward:
@@ -225,9 +246,12 @@ def forward_available_loads(function, *, memory=None):
                 )
                 changed = True
             else:
-                region = (memory[0].access(item.args[0], item.type.size)
-                          if memory is not None else None)
-                available[key] = label, item.dst, region
+                footprint = None
+                if memory is not None:
+                    region = memory[0].access(item.args[0], item.type.size)
+                    footprint = (LoopAccess(region, 0, 1) if region is not None else
+                                 indexed_access(item.args[0], item.type.size, label))
+                available[key] = label, item.dst, footprint
         outgoing[label] = available
     return changed
 

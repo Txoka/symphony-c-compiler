@@ -173,6 +173,29 @@ class RoundTripTests(unittest.TestCase):
             self.assertEqual(hoist_loop_invariants(function, memory=memory), offset == 1)
             verify(function)
 
+    def test_forward_load_past_disjoint_bounded_index_store(self):
+        for offset in (0, 1):
+            module = _build(f"""
+                int main(void) {{
+                    unsigned char buffer[9];
+                    unsigned int sum = 0;
+                    buffer[0] = 3;
+                    for (unsigned int i = 0; i < 8; ++i) {{
+                        sum += buffer[0];
+                        buffer[i + {offset}] = i;
+                        sum += buffer[0];
+                    }}
+                    return sum;
+                }}
+            """)
+            function = next(fn for fn in module.functions if fn.name == "main")
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            fuse_comparison_branches(function)
+            memory = MemoryLocations(function, module.globals), summarize_effects(module)
+            self.assertEqual(forward_available_loads(function, memory=memory), offset == 1)
+            verify(function)
+
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
         shallow = LoopTransformationCost(4, 1, 2, 2, 1)
         nested = LoopTransformationCost(4, 2, 2, 2, 1)
