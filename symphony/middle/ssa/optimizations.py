@@ -178,6 +178,9 @@ OPTIMIZATIONS = {
     # Use the divisor sign-bit guard to bound both parallel shift recurrences.
     "unsigned_divisor_shift_guard": True,
 
+    # For remainder-only calls, use the divisor itself to track the shifts.
+    "unsigned_remainder_only_runtime": True,
+
     # Allow paired_divmod to cross stores proven to target distinct local
     # objects. False makes every intervening store stop the matcher.
     "alias_aware_divmod_pairing": True,

@@ -204,13 +204,14 @@ class Compiler:
         self.target = target or Target()
 
     def compile(self, source: str, filename: str = "<input>") -> Compilation:
-        frontend = self.frontend.lower(source, filename)
-        return self.finish(frontend)
+        with optimization_settings(self.optimizations):
+            return self.finish(self.frontend.lower(source, filename))
 
     def compile_project(self, sources) -> Compilation:
         if not hasattr(self.frontend, "lower_project"):
             raise TypeError("this frontend does not support multiple translation units")
-        return self.finish(self.frontend.lower_project(sources))
+        with optimization_settings(self.optimizations):
+            return self.finish(self.frontend.lower_project(sources))
 
     def finish(self, frontend) -> Compilation:
         with optimization_settings(self.optimizations):
