@@ -16,6 +16,8 @@ from math import isfinite
 
 
 OPTIMIZATIONS = {
+    # Redirect known incoming phi values directly to the consuming branch arm.
+    "thread_predicate_edges": True,
     # Prefer hot functions below the absolute 16-bit branch-address boundary.
     "short_address_function_layout": True,
     # Optional loop and allocation alternatives share one linked-image budget.

@@ -39,6 +39,7 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.reductions import fold_affine_reductions
 from .middle.ssa.private_endian import normalize_private_endian_buffers
@@ -1010,6 +1011,9 @@ def _finalize_module(module, target):
                 _clean_loop_form(function)
         if optimization_enabled("unsigned_carry_combining"):
             combine_unsigned_carries(function)
+        if optimization_enabled("thread_predicate_edges"):
+            while thread_predicate_edges(function):
+                _clean_loop_form(function)
         if optimization_enabled("materialize_boolean_diamonds"):
             if materialize_boolean_diamonds(function):
                 propagate_global_copies(function)
