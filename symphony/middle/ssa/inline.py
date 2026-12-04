@@ -538,6 +538,40 @@ def select_repeated_inline_candidates(module):
     return result
 
 
+def repeated_leaf_inline_saving(module, names):
+    """Estimate call overhead removed by duplicating tiny straight-line leaves."""
+    for function in module.functions:
+        if function.name not in names:
+            continue
+        if len(function.blocks) != 1:
+            return 0
+        body = [
+            item for item in function.blocks[0].instructions
+            if item.op not in ("label", "param", "return")
+        ]
+        if len(body) > 4 or any(
+            item.op not in ("const", "copy", "cast", "unary", "binary")
+            or (item.op == "binary" and item.extra in ("*", "/", "%"))
+            for item in body
+        ):
+            return 0
+    saving = 0
+    for function in module.functions:
+        calls = {
+            block.label: sum(item.op == "direct_call" and item.extra in names
+                             for item in block.instructions)
+            for block in function.blocks
+        }
+        if any(calls.values()):
+            cfg = build_cfg(function)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            for label, count in calls.items():
+                depth = sum(label in loop.blocks for loop in loops)
+                # The call transfers control in, and the return transfers it out.
+                saving += 2 * count * enabled("loop_depth_weight") ** depth
+    return saving
+
+
 def inline_single_call_functions(module):
     """Inline each candidate into its caller, splicing a true SSA clone
     of the callee's blocks directly into the caller's block list.

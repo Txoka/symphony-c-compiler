@@ -43,7 +43,9 @@ from .middle.ssa.unroll import unroll_one_loop
 from .middle.ssa.induction_planner import plan_inductions
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
-from .middle.ssa.inline import inline_selected_functions, select_repeated_inline_candidates
+from .middle.ssa.inline import (
+    inline_selected_functions, repeated_leaf_inline_saving, select_repeated_inline_candidates,
+)
 from .middle.ssa.fuse_branches import fuse_sign_bit_branches
 from .middle.ssa.induction import convert_descending_index_loops, merge_equal_inductions, scale_bounded_inductions
 from .middle.ssa.algebra import combine_unsigned_carries, fold_signed_load_bias, simplify_narrow_store_operands
@@ -239,12 +241,9 @@ class Compiler:
         plans = []
         if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
             plans = _early_loop_plans(ir)
-        if not plans:
-            return self._lower(frontend, ir)
-
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
-        best = self._lower(frontend, deepcopy(ir))
+        best, inline_trial = self._lower(frontend, deepcopy(ir) if plans else ir)
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         accepted = set()
@@ -257,16 +256,16 @@ class Compiler:
                         if unroll_one_loop(function, header=block.label) is not None:
                             _clean_loop_form(function)
             try:
-                candidate = self._lower(frontend, trial)
+                candidate, inlined = self._lower(frontend, trial)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 # A larger form can exceed conditional branch reach or RAM.
                 continue
-            size = len(candidate.image.binary)
-            growth = max(0, size - len(best.image.binary))
-            if ((growth_limit is None or size - baseline_size <= growth_limit)
-                    and candidate.image.binary != best.image.binary
-                    and benefit >= growth * optimization_enabled("min_savings_per_byte")):
-                best, accepted = candidate, selected
+            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
+                best, inline_trial, accepted = candidate, inlined, selected
+        if inline_trial is not None:
+            candidate, benefit = inline_trial
+            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
+                return candidate
         return best
 
     def _lower(self, frontend, ir):
@@ -485,6 +484,11 @@ class Compiler:
             if optimization_enabled("size_aware_repeated_inlining") else ()
         )
         alternative = deepcopy(ir) if names else None
+        inline_saving = (
+            repeated_leaf_inline_saving(ir, names)
+            if names and optimization_enabled("growth_aware_repeated_leaf_inlining") else 0
+        )
+        inline_trial = None
         planned = None
         if optimization_enabled("loop_induction_planning"):
             candidate = deepcopy(ir)
@@ -501,6 +505,11 @@ class Compiler:
             else:
                 if len(alternative_image.binary) <= len(image.binary):
                     ir, image = alternative, alternative_image
+                elif inline_saving:
+                    inline_trial = (
+                        Compilation(frontend.parsed, frontend.typed, alternative, alternative_image),
+                        inline_saving,
+                    )
         if planned is not None:
             try:
                 trial, trial_image = _finalize_with_unrolling(planned, self.target)
@@ -509,12 +518,7 @@ class Compiler:
             else:
                 if len(trial_image.binary) <= len(image.binary):
                     ir, image = trial, trial_image
-        return Compilation(
-            frontend.parsed,
-            frontend.typed,
-            ir,
-            image,
-        )
+        return Compilation(frontend.parsed, frontend.typed, ir, image), inline_trial
 
 
 def compile_source(source, filename="<input>", target=None, *, optimizations=None):
@@ -533,6 +537,16 @@ def _clean_loop_form(function):
     remove_dead_values(function)
     simplify_control_flow(function)
     verify(function)
+
+
+def _fits_growth_budget(current, candidate, baseline_size, limit, benefit):
+    size = len(candidate.image.binary)
+    growth = max(0, size - len(current.image.binary))
+    return (
+        (limit is None or size - baseline_size <= limit)
+        and candidate.image.binary != current.image.binary
+        and benefit >= growth * optimization_enabled("min_savings_per_byte")
+    )
 
 
 def _growth_limit(baseline_size):

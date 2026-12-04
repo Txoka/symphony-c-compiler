@@ -352,6 +352,9 @@ OPTIMIZATIONS = {
     # Fully clone loops with a statically known trip count of at most 4. That
     # current fixed trip limit is not yet a configurable slider.
     "size_aware_repeated_inlining": True,
+
+    # Let tiny straight-line leaf clones use the shared linked-size budget.
+    "growth_aware_repeated_leaf_inlining": True,
     "unsigned_carry_combining": True,
     "known_trip_full_unrolling": True,
 
