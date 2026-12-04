@@ -12,6 +12,7 @@ from symphony.frontends.c import CFrontend
 from symphony.middle.lowering import lower_intrinsics
 from symphony.middle.analysis.cfg import prune_unreachable_blocks
 from symphony.middle.analysis.scalar_evolution import monotone_trip_count
+from symphony.middle.analysis.memory import Region, summarize_effects
 from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
 from symphony.middle.model import CHAR, INT, UINT, Type, pointer
 from symphony.middle.analysis.profitability import (
@@ -86,6 +87,31 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(monotone_trip_count(5, 1, "<", 3, UINT), (5, 0, 5))
         self.assertIsNone(monotone_trip_count(0xfffffffe, 2, "<", 0xffffffff, UINT))
         self.assertIsNone(monotone_trip_count(1, -2, ">=", 0, UINT))
+
+    def test_memory_effects_are_projected_through_recursive_direct_calls(self):
+        leaf = FunctionIR("leaf", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), pointer(UINT), (1, "p")),
+            Instruction("const", 1, (), UINT, 7),
+            Instruction("store", args=(0, 1), type=UINT),
+            Instruction("direct_call", args=(0,), extra="leaf"),
+            Instruction("return"),
+        ])], 2)
+        caller = FunctionIR("caller", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, (), pointer(UINT), (1, "a")),
+            Instruction("param", 1, (), pointer(UINT), (2, "b")),
+            Instruction("direct_call", args=(1,), extra="leaf"),
+            Instruction("return"),
+        ])], 2)
+        unknown = FunctionIR("unknown", [], [], [BasicBlock("entry", [
+            Instruction("direct_call", extra="foreign"),
+            Instruction("return"),
+        ])])
+        effects = summarize_effects(ModuleIR([], [caller, leaf, unknown]))
+        self.assertEqual(effects["leaf"].writes, {Region("param", 0, None, None)})
+        self.assertEqual(effects["caller"].writes, {Region("param", 1, None, None)})
+        self.assertEqual(effects["caller"].reads, set())
+        self.assertEqual(effects["unknown"].writes, {None})
+        self.assertFalse(effects["unknown"].pure)
 
     def test_loop_profitability_accounts_for_depth_and_register_pressure(self):
         shallow = LoopTransformationCost(4, 1, 2, 2, 1)
