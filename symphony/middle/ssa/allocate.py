@@ -1,5 +1,7 @@
 """CFG liveness and interference analysis for SSA register allocation."""
 
+from collections import defaultdict, deque
+
 from ..analysis.cfg import build_cfg
 from .optimizations import enabled
 
@@ -91,47 +93,64 @@ def interference_graph(function, *, live_through=None):
     }
     use, define = {}, {}
     for block in cfg.blocks:
-        seen = set()
-        use[block.label], define[block.label] = set(), set()
+        used, defined = set(), set()
         for item in block.instructions:
             for value in item.args:
-                if isinstance(value, int) and value not in seen:
-                    use[block.label].add(value)
+                if isinstance(value, int) and value not in defined:
+                    used.add(value)
             if item.dst is not None and item.dst not in parameters:
-                seen.add(item.dst); define[block.label].add(item.dst)
+                defined.add(item.dst)
+        use[block.label], define[block.label] = used, defined
+
     live_in = {block.label: set() for block in cfg.blocks}
     live_out = {block.label: set() for block in cfg.blocks}
-    changed = True
-    while changed:
-        changed = False
-        for block in reversed(cfg.blocks):
-            out = set().union(*(live_in[s] for s in block.successors))
-            incoming = use[block.label] | (out - define[block.label])
-            if out != live_out[block.label] or incoming != live_in[block.label]:
-                live_out[block.label], live_in[block.label], changed = out, incoming, True
+    pending = deque(block.label for block in reversed(cfg.blocks))
+    queued = set(pending)
+    while pending:
+        label = pending.popleft()
+        queued.remove(label)
+        out = set()
+        for successor in cfg.by_label[label].successors:
+            out.update(live_in[successor])
+        live_out[label] = out
+        incoming = use[label] | (out - define[label])
+        if incoming != live_in[label]:
+            live_in[label] = incoming
+            for predecessor in cfg.by_label[label].predecessors:
+                if predecessor not in queued:
+                    pending.append(predecessor)
+                    queued.add(predecessor)
     word_casts = _word_address_casts(function.instructions) | integer_register_casts(function.instructions)
-    graph, across = {}, set()
+    graph, across = defaultdict(set), set()
+    accurate = enabled("accurate_call_result_liveness")
     for block in cfg.blocks:
-        live = set(live_out[block.label])
+        live = live_out[block.label].copy()
         for item in reversed(block.instructions):
-            if live_through is not None:
-                live_through[id(item)] = live - {item.dst}
+            dst = item.dst
+            through = live.difference((dst,)) if live_through is not None else None
+            if through is not None:
+                live_through[id(item)] = through
             if item.op in ("call", "direct_call") or (item.op == "binary" and item.extra in ("*", "/", "%")):
                 # A call's result is defined after the clobber.
-                across.update(live - {item.dst} if enabled("accurate_call_result_liveness") else live)
-            if item.dst is not None:
-                interfering = live - {item.dst}
-                if item.op == "cast" and (item.dst, item.args[0]) in word_casts:
-                    # At the cast, both values contain the same bits. Other
-                    # definitions still add interference when the values diverge.
-                    interfering.discard(item.args[0])
-                graph.setdefault(item.dst, set()).update(interfering)
-                for value in interfering:
-                    graph.setdefault(value, set()).add(item.dst)
-                if item.dst not in parameters:
-                    live.discard(item.dst)
-            live.update(value for value in item.args if isinstance(value, int))
-    return graph, across
+                across.update((through if through is not None else live.difference((dst,)))
+                              if accurate else live)
+            if dst is not None:
+                neighbours = graph[dst]
+                if item.op == "cast" and (dst, item.args[0]) in word_casts:
+                    # At the cast, both values contain the same bits.
+                    interfering = (through if through is not None else live).difference((dst, item.args[0]))
+                else:
+                    interfering = through if through is not None else live
+                for other in interfering:
+                    if other != dst:
+                        neighbours.add(other)
+                        graph[other].add(dst)
+                if dst not in parameters:
+                    live.discard(dst)
+            for value in item.args:
+                if isinstance(value, int):
+                    live.add(value)
+    return dict(graph), across
 
 
 def register_clobber_conflicts(live_through, clobbers):
