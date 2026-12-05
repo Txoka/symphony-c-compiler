@@ -33,6 +33,7 @@ OPTIMIZATIONS = {
     # Pair iterations of small loops with a proven even trip count.
     "partial_trip_unrolling": True,
     "loop_induction_planning": True,
+    "filter_induction_trials": True,
     # Carry repeated arbitrary-width strides before lowering constant products.
     "constant_stride_recurrences": True,
 

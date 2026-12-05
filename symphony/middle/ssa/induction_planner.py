@@ -131,30 +131,72 @@ def _cost(function, loop, weight):
     )
 
 
+def _eligible_induction_forms(cfg, loop):
+    """Check necessary shape constraints before copying a function for a trial."""
+    header = cfg.by_label[loop.header]
+    phis = {item.dst for item in header.instructions if item.op == "phi"}
+    if not phis or sum(p not in loop.blocks for p in header.predecessors) != 1:
+        return set()
+
+    forms = set()
+    test = header.terminator()
+    if (test is not None and test.op == "cbranch_if" and test.extra[0] in (">", ">=")
+            and test.type.integer and test.type.size == 4 and not test.type.signed
+            and test.args[0] in phis):
+        forms.add(scale_bounded_inductions)
+
+    shifts = set()
+    has_add = False
+    for label in loop.blocks:
+        for item in cfg.by_label[label].instructions:
+            if item.op != "binary":
+                continue
+            if item.extra == "+":
+                has_add = True
+            if item.extra == "<<" and item.args[0] in phis and item.type.integer and item.type.size == 4:
+                key = item.args[0], item.type
+                if key in shifts:
+                    forms.add(_carry_scaled_index)
+                shifts.add(key)
+    if has_add:
+        forms.add(_cursor)
+    if len(phis) > 1 or has_add and enabled("scaled_induction_strength_reduction"):
+        forms.add(_end_test)
+    return forms
+
+
 def plan_inductions(function, clean):
     """Keep the original index or select a scaled, cursor, or end-test form."""
     cfg = build_cfg(function)
     loops = sorted(find_natural_loops(build_dominator_tree(cfg)),
                    key=lambda loop: (len(loop.blocks), loop.header))
     saving = 0
+    choices = []
+    if enabled("scale_bounded_inductions"):
+        choices.extend((scale_bounded_inductions, _carry_scaled_index))
+    if enabled("scaled_induction_strength_reduction"):
+        choices.append(_cursor)
+    if enabled("pointer_limit_loops"):
+        choices.append(_end_test)
+    filtered = enabled("filter_induction_trials")
     for loop in loops:
+        if filtered:
+            eligible = _eligible_induction_forms(cfg, loop)
+            variants = [choice for choice in choices if choice in eligible]
+        else:
+            variants = choices
+        if not variants:
+            continue
         depth = sum(loop.blocks <= enclosing.blocks for enclosing in loops)
         definitions = {item.dst: item for item in function.instructions if item.dst is not None}
         proof = counted_range(cfg, loop, definitions)
         trips = (proof[1].max_iterations if proof is not None and proof[1].exact
                  else enabled("loop_unknown_trip_count"))
         weight = max(1, trips) * enabled("loop_depth_weight") ** (depth - 1)
-        choices = []
-        if enabled("scale_bounded_inductions"):
-            choices.extend((scale_bounded_inductions, _carry_scaled_index))
-        if enabled("scaled_induction_strength_reduction"):
-            choices.append(_cursor)
-        if enabled("pointer_limit_loops"):
-            choices.append(_end_test)
         original_cost = best_cost = None
         best = None
         labels = {block.label for block in function.blocks}
-        for transform in choices:
+        for transform in variants:
             # These transforms and scalar cleanup edit block lists and
             # instruction fields. Their types and operand payloads are read-only.
             variant = replace(function, blocks=[
