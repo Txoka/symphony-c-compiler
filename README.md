@@ -178,6 +178,20 @@ limit independently, or set both to `-1` to remove the growth cap.
 saved per ten extra linked bytes. This estimate guides selection. Emulator
 measurements are separate.
 
+The default `--opt growth_order=benefit-per-byte` ranks competing inlining and
+unrolling candidates by estimated instruction savings per extra linked byte.
+When space is tight it also considers spending the budget on a single
+high-benefit candidate. A trial can inline a helper and then unroll a counted
+loop that contained the call. The combined image must fit the same budget.
+When only one family has viable candidates, the default search allows one
+additional trial per compilation. It accepts that alternative if it saves at
+least as many estimated instructions without increasing the linked size
+relative to the first candidate. Use `--opt bounded_growth_search=false` to
+rank every viable candidate in this case. The linked growth limits apply
+in both modes.
+Use `growth_order=unroll-first` or `growth_order=inline-first` with `--opt`
+to compare fixed priorities.
+
 ## Supported language
 
 The complete support matrix, known limitations, and Symphony-family built-ins

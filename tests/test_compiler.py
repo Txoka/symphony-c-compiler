@@ -863,6 +863,74 @@ class ExecutionTests(unittest.TestCase):
                     machine = Machine(result.image.binary, inputs=(value,))
                     self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_private_endian_buffers_keep_observable_bytes_in_order(self):
+        source = """
+            #include <symphony.h>
+            union Buffer { unsigned int words[2]; unsigned char bytes[8]; };
+            void put_le(unsigned char *p, unsigned int x) {
+                p[0] = x; p[1] = x >> 8; p[2] = x >> 16; p[3] = x >> 24;
+            }
+            int main(void) {
+                union Buffer u;
+                unsigned int first = input(), second = input();
+                put_le(u.bytes, first);
+                put_le(u.bytes + 4, second);
+                OBSERVE
+                return (unsigned int)u.bytes[0]
+                    | ((unsigned int)u.bytes[1] << 8)
+                    | ((unsigned int)u.bytes[2] << 16)
+                    | ((unsigned int)u.bytes[3] << 24);
+            }
+        """
+        for observe in (False, True):
+            text = source.replace("OBSERVE", "output(u.bytes[3]);" if observe else "")
+            result = _compile_source(text, target=Target(), optimizations={
+                "single_call_inlining": False, "size_aware_repeated_inlining": False,
+            })
+            if observe:
+                self.assertIn("put_le", result.image.symbols)
+            else:
+                self.assertNotIn("put_le", result.image.symbols)
+            machine = Machine(result.image.binary, inputs=(0x12345678, 0xabcdef98))
+            self.assertEqual(machine.run(result.image.symbols["_halt"]), 0x12345678)
+            self.assertEqual(machine.outputs, [0x12] if observe else [])
+
+    def test_closed_form_affine_reductions_preserve_unsigned_wraparound(self):
+        source = """
+            #include <symphony.h>
+            int main(void) {
+                unsigned int n = input(), seed = input();
+                for (unsigned int i = 0; i < n; ++i)
+                    seed += 7u;
+                return seed;
+            }
+        """
+        for enabled in (False, True):
+            result = _compile_source(source, target=Target(), optimizations={
+                "closed_form_affine_reductions": enabled,
+            })
+            for count in (0, 1, 1000) + ((0xffffffff,) if enabled else ()):
+                seed = 0xfedcba98
+                machine = Machine(result.image.binary, inputs=(count, seed))
+                self.assertEqual(machine.run(result.image.symbols["_halt"]),
+                                 (seed + 7 * count) & 0xffffffff)
+                if enabled:
+                    self.assertLess(machine.steps, 32)
+
+    def test_closed_form_reduction_uses_real_trip_count_for_descending_index(self):
+        source = """
+            int main(void) {
+                unsigned int sum = 0;
+                for (unsigned int i = 2001; i > 1; i -= 2)
+                    sum += i;
+                return sum;
+            }
+        """
+        result = _compile_source(source, target=Target())
+        machine = Machine(result.image.binary)
+        self.assertEqual(machine.run(result.image.symbols["_halt"]), 1002000)
+        self.assertLess(machine.steps, 16)
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {
@@ -1270,6 +1338,20 @@ class EncodingTests(unittest.TestCase):
             self.assertEqual(execute(optimized, inputs), expected)
         self.assertLess(len(optimized.image.binary), len(unoptimized.image.binary))
 
+    def test_paired_divmod_keeps_operands_from_different_array_elements(self):
+        run("""
+            int main(void) {
+                unsigned int values[2];
+                unsigned int first = input();
+                unsigned int second = input();
+                unsigned int divisor = input();
+                values[0] = first;
+                values[1] = second;
+                unsigned int remainder = values[0] % divisor;
+                return remainder + values[1] / divisor;
+            }
+        """, expected=10, inputs=(20, 34, 7))
+
     def test_paired_divmod_example_runs_one_software_division(self):
         source = (ROOT / "examples" / "divmod_pair.c").read_text()
         old = OPTIMIZATIONS["paired_divmod"]
@@ -1648,6 +1730,105 @@ class EncodingTests(unittest.TestCase):
         )
         self.assertGreater(len(speed.image.binary), len(guarded.image.binary))
         self.assertLess(execute(speed)[2], execute(guarded)[2])
+
+    def test_hot_predicate_in_wrapper_respects_linked_growth_limits(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            static int next(unsigned x) { return match(x) || x == 46; }
+            int main(void) {
+                unsigned x = input();
+                int n = match(x) + match(x + 4u) + match(x + 8u);
+                while (x) { n += next(x); x = input(); }
+                return n;
+            }
+        """
+        def build(**options):
+            return _compile_source(source, target=Target(), optimizations=options).image
+
+        baseline = build(hot_predicate_inlining=False)
+        expanded = build(max_growth_percent=100)
+        self.assertGreater(len(expanded.binary), len(baseline.binary))
+        for options in ({}, {"max_growth_percent": 0},
+                        {"max_growth_percent": 100, "max_growth_bytes": 0},
+                        {"max_growth_percent": 100, "min_savings_per_byte": 1000}):
+            with self.subTest(options=options):
+                self.assertEqual(build(**options).binary, baseline.binary)
+        steps = []
+        for image in (baseline, expanded):
+            machine = Machine(image.binary, inputs=(65, 46, 5, 97, 0))
+            self.assertEqual(machine.run(image.symbols["_halt"]), 6)
+            steps.append(machine.steps)
+        self.assertLess(steps[1], steps[0])
+
+    def test_growth_order_can_save_the_last_bytes_for_inlining(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            int main(void) {
+                for (unsigned i = 0; i < 3; ++i) output(input() + i);
+                unsigned x = input();
+                int sum = match(x) + match(x + 3);
+                while (x) { sum += match(x); x = input(); }
+                return sum;
+            }
+        """
+        # The fixed-width encoding makes each alternative fit in 30 bytes
+        # of growth. Buying both needs 32.
+        def measure(order):
+            image = _compile_source(source, target=Target(isa="symphony"), optimizations={
+                "growth_order": order, "max_growth_bytes": 30, "max_growth_percent": -1,
+            }).image
+            machine = Machine(image.binary, inputs=[1, 2, 3] + [65] * 32 + [0], symphony=True)
+            self.assertEqual(machine.run(image.symbols["_halt"]), 34)
+            self.assertEqual(machine.outputs, [1, 3, 5])
+            return len(image.binary), machine.steps
+
+        loop = measure("unroll-first")
+        inline = measure("inline-first")
+        self.assertLess(loop[0], inline[0])
+        self.assertLess(inline[1], loop[1])
+        self.assertEqual(measure("benefit-per-byte"), inline)
+
+    def test_inlining_exposes_counted_loop_under_one_growth_budget(self):
+        source = """
+            #include <symphony.h>
+            static int match(unsigned x) {
+                return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+            }
+            int main(void) {
+                unsigned x = input();
+                int sum = match(x) + match(x + 3);
+                for (unsigned i = 0; i < 32; ++i) sum += match(input() + i);
+                return sum;
+            }
+        """
+
+        def measure(**settings):
+            image = _compile_source(source, target=Target(), optimizations=settings).image
+            machine = Machine(image.binary, inputs=(65,) * 33)
+            self.assertEqual(machine.run(image.symbols["_halt"]), 29)
+            return len(image.binary), machine.steps
+
+        inline_only = measure(max_growth_percent=75, partial_trip_unrolling=False)
+        self.assertEqual(measure(max_growth_percent=25), inline_only)
+        combined = measure(max_growth_percent=75)
+        self.assertGreater(combined[0], inline_only[0])
+        self.assertLess(combined[1], inline_only[1])
+        for order in ("inline-first", "unroll-first"):
+            self.assertEqual(measure(max_growth_percent=75, growth_order=order), combined)
+        self.assertEqual(measure(max_growth_percent=75, max_growth_bytes=50), inline_only)
+        # The joint trial can pass the savings threshold even when the
+        # standalone inline does not merit its extra linked bytes.
+        strict = {"max_growth_percent": 75, "min_savings_per_byte": 0.8}
+        self.assertEqual(measure(**strict), combined)
+        self.assertGreater(measure(**strict, partial_trip_unrolling=False)[1], inline_only[1])
+        with self.assertRaisesRegex(ValueError, "growth_order"):
+            measure(growth_order="invalid")
 
     def test_early_unrolling_arguments_bound_linked_size(self):
         source = (

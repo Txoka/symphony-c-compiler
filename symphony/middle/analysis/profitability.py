@@ -8,6 +8,7 @@ bounded exact simulation of a canonical integer induction recurrence.
 from dataclasses import dataclass
 
 from .cfg import build_cfg
+from .scalar_evolution import monotone_trip_count
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,10 @@ def exact_trip_count(
     if compare is None:
         return None
     value, bound, step = normalize(start), normalize(bound), normalize(step)
+    proof = monotone_trip_count(value, step, operator, bound, type_)
+    if proof is not None:
+        count = proof[1]
+        return count if count <= simulation_limit else None
     seen = set()
     for trips in range(simulation_limit + 1):
         if not compare(value, bound):

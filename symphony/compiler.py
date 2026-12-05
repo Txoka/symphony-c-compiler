@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from itertools import chain
 from .frontends.c import CFrontend
 from .frontends.protocol import SourceFrontend
 from .middle.lowering import lower_intrinsics
@@ -38,13 +39,21 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.loop_scalars import forward_loop_scalars
+from .middle.ssa.sink import sink_conditional_loads
+from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
+from .middle.ssa.reductions import fold_affine_reductions
+from .middle.ssa.private_endian import normalize_private_endian_buffers
 from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
-from .middle.ssa.induction_planner import plan_inductions
+from .middle.ssa.induction_planner import carry_constant_products, plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
+from .middle.analysis.profitability import live_pressure_by_block
+from .middle.analysis.memory import MemoryLocations, summarize_effects
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
+from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
 from .middle.ssa.inline import (
     hot_leaf_inline_candidates, inline_selected_functions, repeated_leaf_inline_saving,
     select_hot_constant_argument_helper,
@@ -58,6 +67,7 @@ from .middle.ssa.loop_memory import (
 )
 from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
+from .targets.symphony.function_layout import order_functions
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.config import ImageCapacityError
@@ -219,7 +229,19 @@ class Compiler:
 
     def finish(self, frontend) -> Compilation:
         with optimization_settings(self.optimizations):
-            return self._optimize(frontend)
+            result = self._optimize(frontend)
+            if (optimization_enabled("short_address_function_layout") and not self.target.pic
+                    and self.target.load_address < 0x10000
+                    and any(result.image.symbols[fn.name] >= 0x10000 for fn in result.ir.functions)):
+                trial = deepcopy(result.ir)
+                trial.functions = order_functions(trial.functions)
+                try:
+                    image = generate(trial, self.target)
+                except (ConditionalBranchRangeError, ImageCapacityError):
+                    return result
+                if len(image.binary) < len(result.image.binary):
+                    result.ir, result.image = trial, image
+            return result
 
     def _optimize(self, frontend):
         ir = frontend.ir
@@ -253,48 +275,182 @@ class Compiler:
         best, inline_trial, specialization = self._lower(frontend, deepcopy(ir) if plans else ir)
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
-        accepted = set()
-        for _, name, header, benefit, partial in plans:
-            trial = deepcopy(ir)
-            selected = accepted | {(name, header, partial)}
-            for function in trial.functions:
-                for block in list(function.blocks):
-                    if (function.name, block.label, False) in selected:
-                        changed = unroll_one_loop(function, header=block.label)
-                    elif (function.name, block.label, True) in selected:
-                        changed = partially_unroll_two(function, block.label)
-                    else:
-                        continue
-                    if changed is not None:
-                        _clean_loop_form(function)
-            try:
-                candidate, inlined, specialized = self._lower(frontend, trial)
-            except (ConditionalBranchRangeError, ImageCapacityError):
-                # A larger form can exceed conditional branch reach or RAM.
-                continue
-            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
-                best, inline_trial, specialization, accepted = candidate, inlined, specialized, selected
-        best = _select_inline_trial(best, inline_trial, baseline_size, growth_limit)
-        if specialization is None:
-            return best
-        snapshot, offers = specialization
-        selected = set()
-        for name, benefit in offers:
+        return self._schedule_growth(frontend, ir, plans, best, inline_trial, specialization,
+                                     baseline_size, growth_limit)
+
+    def _schedule_growth(self, frontend, ir, plans, best, repeated, specialization, baseline, limit):
+        # Each family yields its next feasible alternative from the same linked
+        # image. Rebuild the surviving alternative after a choice changes the IR.
+        policy = optimization_enabled("growth_order")
+        bounded = optimization_enabled("bounded_growth_search")
+        selected_loops = []
+        selected_helpers = []
+        post_inline_loops = []
+        exposed_plans = []
+        use_repeated = False
+        loop_start = inline_start = 0
+        extra_trial_available = True
+        probing = False
+
+        def can_lower():
+            nonlocal extra_trial_available
+            if not probing:
+                return True
+            if not extra_trial_available:
+                return False
+            extra_trial_available = False
+            return True
+
+        def emit_helpers(snapshot, names, post_loops):
             trial = deepcopy(snapshot)
-            inline_selected_functions(trial, selected | {name})
+            inline_growth_choices(trial, names)
+            if not _apply_loop_plans(trial, post_loops):
+                return None
             inline_single_call_functions(trial)
-            try:
-                candidate, inlined = self._lower_after_inlining(frontend, trial)
-                candidate = _select_inline_trial(candidate, inlined, baseline_size, growth_limit)
-            except (ConditionalBranchRangeError, ImageCapacityError):
-                continue
-            if _fits_growth_budget(best, candidate, baseline_size, growth_limit, benefit):
-                best = candidate
-                selected.add(name)
-        return best
+            return self._lower_after_inlining(frontend, trial)
+
+        def loop_choices():
+            for index in range(loop_start, len(plans)):
+                plan = plans[index]
+                if plan in selected_loops:
+                    continue
+                trial = deepcopy(ir)
+                if not _apply_loop_plans(trial, [*selected_loops, plan]):
+                    continue
+                try:
+                    if not can_lower():
+                        return
+                    candidate, alternative, offers = self._lower(frontend, trial)
+                    if selected_helpers:
+                        if not offers or not set(selected_helpers) <= {n for n, _ in offers[1]}:
+                            continue
+                        emitted = emit_helpers(offers[0], selected_helpers, post_inline_loops)
+                        if emitted is None:
+                            continue
+                        candidate, alternative = emitted
+                    if use_repeated:
+                        if alternative is None:
+                            continue
+                        candidate = alternative[0]
+                except (ConditionalBranchRangeError, ImageCapacityError):
+                    continue
+                if _fits_growth_budget(best, candidate, baseline, limit, plan.benefit):
+                    yield _GrowthChoice(candidate, plan.benefit, index, plan=plan,
+                                        repeated=alternative, specialization=offers)
+
+            for plan in exposed_plans:
+                if plan in post_inline_loops:
+                    continue
+                try:
+                    if not can_lower():
+                        return
+                    emitted = emit_helpers(specialization[0], selected_helpers,
+                                           [*post_inline_loops, plan])
+                except (ConditionalBranchRangeError, ImageCapacityError):
+                    continue
+                if emitted is None:
+                    continue
+                candidate, alternative = emitted
+                candidate = _select_inline_trial(candidate, alternative, baseline, limit)
+                if _fits_growth_budget(best, candidate, baseline, limit, plan.benefit):
+                    yield _GrowthChoice(candidate, plan.benefit, 0, post_plan=plan,
+                                        use_repeated=bool(alternative and candidate is alternative[0]))
+
+        def inline_choices():
+            if not use_repeated and inline_start == 0 and repeated:
+                candidate, benefit = repeated
+                if _fits_growth_budget(best, candidate, baseline, limit, benefit):
+                    yield _GrowthChoice(candidate, benefit, 0, use_repeated=True)
+            if not specialization:
+                return
+            snapshot, offers = specialization
+            for index, (name, benefit) in enumerate(offers, 1):
+                if index < inline_start or name in selected_helpers:
+                    continue
+                names = [*selected_helpers, name]
+                trial = deepcopy(snapshot)
+                inline_growth_choices(trial, names)
+                if not _apply_loop_plans(trial, post_inline_loops):
+                    continue
+                # The original unroller excludes calls. A newly call-free loop
+                # can be viable even if inlining by itself exceeds the cap.
+                opportunities = _exposed_loop_plans(snapshot, trial, name)
+                options = []
+                standalone = None
+                for plan, call_saving in [(None, 0), *opportunities]:
+                    variant = deepcopy(trial) if opportunities else trial
+                    if plan and not _apply_loop_plans(variant, [plan]):
+                        continue
+                    inline_single_call_functions(variant)
+                    try:
+                        if not can_lower():
+                            break
+                        candidate, alternative = self._lower_after_inlining(frontend, variant)
+                    except (ConditionalBranchRangeError, ImageCapacityError):
+                        continue
+                    candidate = _select_inline_trial(candidate, alternative, baseline, limit)
+                    if plan is None:
+                        standalone = candidate.image.binary
+                    elif candidate.image.binary == standalone:
+                        continue
+                    saving = max(benefit, call_saving) + (plan.benefit if plan else 0)
+                    if _fits_growth_budget(best, candidate, baseline, limit, saving):
+                        options.append(_GrowthChoice(candidate, saving, index, helper=name,
+                                                     post_plan=plan, exposed=tuple(p for p, _ in opportunities),
+                                                     use_repeated=bool(alternative and candidate is alternative[0])))
+                if options:
+                    yield max(options, key=lambda c: c.priority(best))
+
+        while True:
+            probing = False
+            competing = False
+            if policy == "unroll-first":
+                choice = next(loop_choices(), None) or next(inline_choices(), None)
+            elif policy == "inline-first":
+                choice = next(inline_choices(), None) or next(loop_choices(), None)
+            else:
+                loops, helpers = loop_choices(), inline_choices()
+                loop, helper = next(loops, None), next(helpers, None)
+                competing = bool(not bounded or (loop is not None and helper is not None))
+                if competing:
+                    remaining = None if limit is None else baseline + limit - len(best.image.binary)
+                    choice = _choose_growth(chain((c for c in (loop, helper) if c is not None), loops, helpers),
+                                            best, remaining)
+                else:
+                    choice = loop or helper
+                    if choice is not None and extra_trial_available:
+                        probing = True
+                        extra = next(loops if loop is not None else helpers, None)
+                        if (extra is not None and extra.benefit >= choice.benefit
+                                and len(extra.candidate.image.binary) <= len(choice.candidate.image.binary)):
+                            choice = extra
+                            competing = True
+                        probing = False
+            if choice is None:
+                return best
+            best = choice.candidate
+            if choice.plan is not None:
+                selected_loops.append(choice.plan)
+                loop_start = 0 if competing else choice.index + 1
+                repeated, specialization = choice.repeated, choice.specialization
+                inline_start = 0
+            elif choice.post_plan and not choice.helper:
+                post_inline_loops.append(choice.post_plan)
+                use_repeated = choice.use_repeated
+            else:
+                inline_start = 0 if competing else choice.index + 1
+                use_repeated = choice.use_repeated
+                if choice.helper:
+                    repeated = None
+                    selected_helpers.append(choice.helper)
+                    exposed_plans.extend(p for p in choice.exposed if p not in exposed_plans)
+                if choice.post_plan:
+                    post_inline_loops.append(choice.post_plan)
 
     def _lower(self, frontend, ir):
         for function in ir.functions:
+            if optimization_enabled("constant_stride_recurrences"):
+                carry_constant_products(function)
             reduce_strength(function)
             verify(function)
             hoist_loop_invariants(
@@ -363,6 +519,29 @@ class Compiler:
                 verify(function)
                 simplify_control_flow(function)
                 verify(function)
+        reduced = None
+        if optimization_enabled("closed_form_affine_reductions"):
+            candidate = deepcopy(ir)
+            changed = False
+            for function in candidate.functions:
+                if fold_affine_reductions(function):
+                    _clean_loop_form(function)
+                    reduce_strength(function)
+                    verify(function)
+                    changed = True
+            if changed:
+                reduced = candidate
+        original = self._lower_scalar_tail(frontend, ir)
+        if reduced is not None:
+            try:
+                trial = self._lower_scalar_tail(frontend, reduced)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                return original
+            if len(trial[0].image.binary) <= len(original[0].image.binary):
+                return trial
+        return original
+
+    def _lower_scalar_tail(self, frontend, ir):
         # Make surviving runtime arithmetic ordinary call edges after scalar
         # folding but before call-graph optimization, so wrapper helpers can
         # participate in inlining and reachability.
@@ -397,6 +576,8 @@ class Compiler:
         offers = [helper] if helper else []
         if optimization_enabled("hot_predicate_inlining") or optimization_enabled("hot_memory_leaf_inlining"):
             offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
+        if optimization_enabled("guard_partial_inlining"):
+            offers.extend(guard_inline_candidates(ir))
         specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)
@@ -442,12 +623,58 @@ class Compiler:
                     remove_dead_values(function)
                     simplify_control_flow(function)
                     verify(function)
-        if optimization_enabled("cross_block_load_forwarding"):
-            for function in ir.functions:
-                if forward_available_loads(function):
+        candidate = None
+        if optimization_enabled("alias_aware_loop_memory"):
+            trial = deepcopy(ir)
+            self._optimize_available_memory(trial, summarize_effects(trial))
+        else:
+            trial = None
+        self._optimize_available_memory(ir)
+        if trial is not None and any(
+            old.instructions != new.instructions
+            for old, new in zip(ir.functions, trial.functions)
+        ):
+            candidate = trial
+        best, inline_trial = self._finish_after_memory(frontend, ir)
+        if candidate is not None:
+            try:
+                trial, inlined = self._finish_after_memory(frontend, candidate)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                return best, inline_trial
+            if len(trial.image.binary) <= len(best.image.binary):
+                return trial, inlined
+        return best, inline_trial
+
+    def _optimize_available_memory(self, ir, effects=None):
+        for function in ir.functions:
+            memory = (MemoryLocations(function, ir.globals), effects) if effects is not None else None
+            if memory is not None and hoist_loop_invariants(
+                function, pressure_budget=_licm_pressure_budget(), memory=memory
+            ):
+                verify(function)
+            if not optimization_enabled("cross_block_load_forwarding"):
+                continue
+            if forward_available_loads(function):
+                propagate_global_copies(function)
+                remove_dead_values(function)
+                verify(function)
+            if memory is not None:
+                # A forwarded value can stay live longer than either load
+                # did separately. Prefer the original loads when that would
+                # raise pressure anywhere in the function.
+                snapshot = [list(block.instructions) for block in function.blocks]
+                pressure = live_pressure_by_block(function)
+                locations = MemoryLocations(function, ir.globals)
+                if forward_available_loads(function, memory=(locations, effects)):
                     propagate_global_copies(function)
                     remove_dead_values(function)
+                    if any(peak > pressure[label]
+                           for label, peak in live_pressure_by_block(function).items()):
+                        for block, items in zip(function.blocks, snapshot):
+                            block.instructions = items
                     verify(function)
+
+    def _finish_after_memory(self, frontend, ir):
         if optimization_enabled("narrow_store_truncation"):
             for function in ir.functions:
                 if simplify_narrow_store_operands(function):
@@ -520,6 +747,15 @@ class Compiler:
                     _clean_loop_form(function)
         remove_unreachable_symbols(ir)
 
+        normalized = None
+        if optimization_enabled("private_endian_buffers"):
+            candidate, changed = normalize_private_endian_buffers(ir)
+            if changed:
+                for function in changed:
+                    _clean_loop_form(function)
+                remove_unreachable_symbols(candidate)
+                normalized = candidate
+
         names = (
             select_repeated_inline_candidates(ir)
             if optimization_enabled("size_aware_repeated_inlining") else ()
@@ -554,6 +790,14 @@ class Compiler:
         if planned is not None:
             try:
                 trial, trial_image = _finalize_with_unrolling(planned, self.target)
+            except (ConditionalBranchRangeError, ImageCapacityError):
+                pass
+            else:
+                if len(trial_image.binary) <= len(image.binary):
+                    ir, image = trial, trial_image
+        if normalized is not None:
+            try:
+                trial, trial_image = _finalize_with_unrolling(normalized, self.target)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 pass
             else:
@@ -610,12 +854,108 @@ def _growth_limit(baseline_size):
     return min(limits, default=None)
 
 
-def _early_loop_plans(module):
+@dataclass(frozen=True)
+class _LoopPlan:
+    function: str
+    header: str
+    trips: int
+    partial: bool
+    extra_ir: int
+
+    @property
+    def benefit(self):
+        return self.trips if self.partial else 3 * self.trips
+
+
+@dataclass
+class _GrowthChoice:
+    candidate: Compilation
+    benefit: int
+    index: int
+    plan: _LoopPlan | None = None
+    helper: str | None = None
+    post_plan: _LoopPlan | None = None
+    exposed: tuple[_LoopPlan, ...] = ()
+    repeated: tuple | None = None
+    specialization: tuple | None = None
+    use_repeated: bool = False
+
+    def priority(self, current):
+        growth = len(self.candidate.image.binary) - len(current.image.binary)
+        return (growth <= 0, self.benefit / max(1, growth), self.benefit, -growth)
+
+
+def _choose_growth(choices, current, remaining):
+    # Density alone can spend the last bytes on a cheap, low-impact change
+    # and exclude a more valuable one. Compare its greedy packing with the
+    # best single alternative. Only commit one choice, then relink.
+    densest = largest = None
+    costs = []
+    for choice in choices:
+        priority = choice.priority(current)
+        if densest is None or priority > densest.priority(current):
+            densest = choice
+        if largest is None or (choice.benefit, priority) > (largest.benefit, largest.priority(current)):
+            largest = choice
+        costs.append((priority, len(choice.candidate.image.binary) - len(current.image.binary),
+                      choice.benefit))
+    if remaining is not None and largest is not densest:
+        benefit = 0
+        for _, growth, saving in sorted(costs, reverse=True):
+            if growth <= remaining:
+                remaining -= growth
+                benefit += saving
+        if largest.benefit > benefit:
+            return largest
+    return densest
+
+
+def _apply_loop_plans(module, plans):
+    if not plans:
+        return True
+    functions = {f.name: f for f in module.functions}
+    for plan in plans:
+        function = functions.get(plan.function)
+        if function is None:
+            return False
+        trips = (partially_unroll_two(function, plan.header) if plan.partial
+                 else unroll_one_loop(function, header=plan.header))
+        if trips != plan.trips:
+            return False
+        _clean_loop_form(function)
+    return True
+
+
+def _exposed_loop_plans(before, after, helper):
+    # Count only calls that dominate every backedge. Conditional calls
+    # retain the inliner's ordinary estimate.
+    sites = {}
+    for fn in before.functions:
+        calls = {block.label: sum(2 + len(i.args) for i in block.instructions
+                                  if i.op == "direct_call" and i.extra == helper)
+                 for block in fn.blocks}
+        calls = {label: cost for label, cost in calls.items() if cost}
+        if calls:
+            tree = build_dominator_tree(build_cfg(fn))
+            for loop in find_natural_loops(tree):
+                labels = loop.blocks & calls.keys()
+                if labels:
+                    sites[fn.name, loop.header] = sum(calls[label] for label in labels
+                        if all(tree.dominates(label, latch) for latch, _ in loop.back_edges))
+    return [(plan, plan.trips * sites[plan.function, plan.header])
+            for plan in _early_loop_plans(after, sites)] if sites else []
+
+
+def _early_loop_plans(module, headers=None):
     plans = []
     for function in module.functions:
+        if headers is not None and not any(name == function.name for name, _ in headers):
+            continue
         cfg = build_cfg(function)
         loops = find_natural_loops(build_dominator_tree(cfg))
         for loop in loops:
+            if headers is not None and (function.name, loop.header) not in headers:
+                continue
             # Trial only original innermost loops, so nested expansion cannot
             # multiply the amount of IR constructed before the size check.
             if any(inner.blocks < loop.blocks for inner in loops):
@@ -641,10 +981,9 @@ def _early_loop_plans(module):
             _clean_loop_form(trial)
             # A paired iteration skips a comparison and a branch. Full
             # expansion can remove the induction update as well.
-            benefit = trips if partial else 3 * trips
             extra = max(1, len(trial.instructions) - len(function.instructions))
-            plans.append((-benefit / extra, function.name, loop.header, benefit, partial))
-    return sorted(plans)
+            plans.append(_LoopPlan(function.name, loop.header, trips, partial, extra))
+    return sorted(plans, key=lambda p: (-p.benefit / p.extra_ir, p.function, p.header))
 
 
 def _cleanup_specialized_module(module, *, unrolled=False):
@@ -696,12 +1035,20 @@ def _select_unrolled_image(baseline, candidate, target):
 
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
+    effects = summarize_effects(module) if optimization_enabled("loop_scalar_forwarding") else None
     for function in module.functions:
+        if effects is not None and forward_loop_scalars(function, module.globals, effects):
+            _clean_loop_form(function)
         if optimization_enabled("invariant_affine_choices"):
             if hoist_invariant_affine_choices(function):
                 _clean_loop_form(function)
         if optimization_enabled("unsigned_carry_combining"):
             combine_unsigned_carries(function)
+        if optimization_enabled("thread_predicate_edges"):
+            while thread_predicate_edges(function):
+                _clean_loop_form(function)
+        if optimization_enabled("conditional_load_sinking") and sink_conditional_loads(function):
+            verify(function)
         if optimization_enabled("materialize_boolean_diamonds"):
             if materialize_boolean_diamonds(function):
                 propagate_global_copies(function)

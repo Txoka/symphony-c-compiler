@@ -79,6 +79,7 @@ def build_cfg(function) -> ControlFlowGraph:
         for item in block.instructions
         if item.op == "label"
     }
+    alias.update((label, label) for label in by_label)
     for block in blocks:
         block.successors = []
         block.predecessors = []

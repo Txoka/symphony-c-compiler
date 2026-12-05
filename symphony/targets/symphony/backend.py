@@ -4,7 +4,7 @@ from . import isa
 from .abi import ABI
 from .assembler import Assembler, BranchScratchConflict, ConditionalBranchRangeError
 from .assembly import render_assembly
-from .strict import decode_text, preserves_registers
+from .strict import EXTENDED_FORMS, decode_text, preserves_registers
 from .layout import layout_backedges
 from .regional import split_spill_ranges
 from .config import Image, ImageCapacityError, Target
@@ -191,7 +191,7 @@ class Backend:
         unroll = self.bss_clear_unroll
         if unroll:
             groups, words = divmod(words, unroll)
-            a.emit(isa.cheap_constant(2, groups))
+            a.literal(2, groups)
             loop = self.unique()
             a.label(loop)
             for _ in range(unroll):
@@ -208,7 +208,7 @@ class Backend:
         """Bind the retained runtime framebuffer to the text-screen device."""
         a = self.a
         a.emit(isa.screen(0, 0, True))
-        a.emit(isa.constant(2, 1))
+        a.literal(2, 1)
         a.address(1, "__dyn_printf_framebuffer")
         a.emit(isa.screen(2, 1))
 
@@ -289,7 +289,7 @@ class Backend:
             register = free_register(avoid)
             if register is None:
                 return None
-            a.emit(isa.cheap_constant(register, definition.extra))
+            a.literal(register, definition.extra)
             return register
 
         def destination(operands):
@@ -485,7 +485,7 @@ class Backend:
         elif offset <= 0xFFFF:
             a.emit(isa.alu("sub", r, base, offset, True))
         else:
-            a.emit(isa.cheap_constant(r, offset))
+            a.literal(r, offset)
             a.emit(isa.alu("sub", r, base, r))
         if reuse:
             self.frame_addresses[r] = key, (len(a.code), len(a.labels), len(a.fixups))
@@ -524,9 +524,9 @@ class Backend:
         ):
             value &= 0xFFFFFFFF
             label = self.constant_pool.setdefault(value, f"@constant.{value:08x}")
-            self.a.load_constant(register, value, label)
+            self.a.literal(register, value, label)
         else:
-            self.a.emit(code)
+            self.a.literal(register, value)
 
     def emit_symbol_address(self, register, symbol):
         if symbol in self.far_bss_symbols:
@@ -768,7 +768,7 @@ class Backend:
         mask = self.target.ram_size - 1
         immediate = mask <= 0xFFFF
         if not immediate:
-            self.a.emit(isa.cheap_constant(7, mask))
+            self.a.literal(7, mask)
         for destination, source in addresses:
             self.a.emit(isa.alu("and", destination, source, mask if immediate else 7, immediate))
 
@@ -778,7 +778,7 @@ class Backend:
         a.emit(isa.alu("cmp", 15, 1, 0))
         a.branch("je", "_stack_overflow")
         if self.target.ram_size < 2**32:
-            a.emit(isa.cheap_constant(7, self.target.ram_size))
+            a.literal(7, self.target.ram_size)
             a.emit(isa.alu("cmp", 15, 1, 7))
             a.branch("jae", "_stack_overflow")
         a.emit(isa.alu("sub", 2, 14, 1))
@@ -791,7 +791,7 @@ class Backend:
             a.branch("jne", have_heap)
         a.address(1, "__dyn_heap_start")
         a.emit(isa.alu("add", 1, 1, 3, True))
-        a.emit(isa.cheap_constant(7, -4))
+        a.literal(7, -4)
         a.emit(isa.alu("and", 1, 1, 7))
         if self.heap_end_symbol is not None:
             a.label(have_heap)
@@ -843,14 +843,14 @@ class Backend:
         immediate = amount <= 0xFFFF
         operand = amount if immediate else scratch
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         self.guard_stack_subtraction(operand, immediate=immediate)
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         a.emit(isa.alu("sub", 14, 14, operand, immediate))
         self.guard_stack_floor(14)
         if not immediate:
-            a.emit(isa.cheap_constant(scratch, amount))
+            a.literal(scratch, amount)
         a.emit(isa.alu("add", 14, 14, operand, immediate))
 
     def place_call_arguments(self, arguments, indirect_target=None):
@@ -923,7 +923,7 @@ class Backend:
         if size <= 0xFFFF:
             self.a.emit(isa.alu("add", 14, 14, size, True))
         else:
-            self.a.emit(isa.cheap_constant(7, size))
+            self.a.literal(7, size)
             self.a.emit(isa.alu("add", 14, 14, 7))
 
     def load_stack_parameter(
@@ -940,7 +940,7 @@ class Backend:
         if offset <= 0xFFFF:
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, offset, True))
         else:
-            self.a.emit(isa.cheap_constant(7, offset))
+            self.a.literal(7, offset)
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, 7))
         self.a.emit(isa.load(type_.size, destination, 7))
         self.normalize(destination, type_, zero_extended=True)
@@ -1453,16 +1453,19 @@ class Backend:
             else:
                 break
         if f.name == "_start" and self.target.checks_fixed_stack_growth:
-            a.emit(isa.cheap_constant(14, self.target.ram_size))
+            a.literal(14, self.target.ram_size)
         if f.name == "_start" and self.needs_text_screen():
             self.emit_text_screen_setup()
         leaf_start = len(a.code)
+        literal_start = len(a.literal_candidates)
         if self.emit_straight_leaf(f):
             self.frames[f.name] = 0
             return
         # The allocator is allowed to decline when local pressure exceeds its
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
+        del a.literal_candidates[literal_start:]
+        a.known_values.clear()
         frame = self.prepare_frame(f)
         if self.temp_offsets and enabled("regional_spill_placement"):
             f, frame, saving = split_spill_ranges(f, self.register_values, self.temp_offsets, frame)
@@ -1536,7 +1539,7 @@ class Backend:
             if frame <= 0xFFFF:
                 a.emit(isa.alu("sub", 14, 14, frame, True))
             else:
-                a.emit(isa.cheap_constant(7, frame))
+                a.literal(7, frame)
                 a.emit(isa.alu("sub", 14, 14, 7))
         promoted = {
             instruction.extra[1]: instruction
@@ -1721,7 +1724,7 @@ class Backend:
                     if definition is not None and definition.op == "local_addr":
                         offset = self.locals[definition.extra]
                         width = next(size for size in (4, 2, 1) if offset % size == i.extra % size == 0)
-                    a.emit(isa.cheap_constant(2, i.extra // width))
+                    a.literal(2, i.extra // width)
                     loop = self.unique()
                     a.label(loop)
                     a.emit(isa.store(width, 1, 0))
@@ -1730,7 +1733,7 @@ class Backend:
                     a.emit(isa.alu("cmp", 15, 2, 0))
                     a.branch("jne", loop)
                     continue
-                a.emit(isa.cheap_constant(2, i.extra))
+                a.literal(2, i.extra)
                 loop, end = self.unique(), self.unique()
                 a.label(loop)
                 a.emit(isa.alu("cmp", 15, 2, 0))
@@ -1779,6 +1782,10 @@ class Backend:
                             destination = self.register_values.get(i.dst, 1)
                             source = self.operand_register(offset, 1)
                             scratch = 2 if operand_scratch == source == 1 else operand_scratch
+                            # A wide address can use the result register as its
+                            # temporary when the addition reads a different source.
+                            if a.reuse_register_values and destination and destination != source:
+                                scratch = destination
                             symbol = definition.extra
                             if symbol in self.far_bss_symbols:
                                 self.emit_symbol_address(scratch, symbol)
@@ -2021,6 +2028,75 @@ class Backend:
             marks.append(len(a.code))
             self.allocation_ranges[f.name] = segments
 
+    def select_literal_layout(self, assembler, layout):
+        original = self.constant_pool
+        sites = assembler.literal_candidates
+        baseline = assembler, original
+        if not assembler.compare_literals or not (sites or original):
+            assembler.finish(lambda size: layout(size, original)[0])
+            return baseline
+
+        def with_slots(selected):
+            pool = dict(original)
+            for site in selected:
+                pool[site.literal] = site.label
+            return assembler.with_literal_slots(selected), pool
+
+        # Include the original policy as a size/performance floor. Compare the
+        # emitted images, so data alignment, branch relaxation and the low
+        # table's entry jump are charged to the plan that needs them.
+        plans = [baseline]
+        if sites:
+            plans.append(with_slots(sites))
+            savings = {}
+            for site in sites:
+                if site.literal not in savings:
+                    savings[site.literal] = 0 if site.literal in original else -4
+                savings[site.literal] += site.size - 4
+            saving_sites = [site for site in sites if savings[site.literal] > 0]
+            if 0 < len(saving_sites) < len(sites):
+                plans.append(with_slots(saving_sites))
+        if original:
+            plans.append((assembler.with_literal_slots([], inline_words=True), {}))
+
+        capacity = (self.target.ram_size - self.target.load_address % self.target.ram_size
+                    - max(self.frames.values(), default=0))
+        best = None
+        baseline_size = None
+        failure = None
+        for plan in plans:
+            asm, pool = plan
+            try:
+                asm.finish(lambda size: layout(size, pool)[0])
+            except (ConditionalBranchRangeError, BranchScratchConflict) as exc:
+                failure = exc
+                continue
+            _, extent, size = layout(len(asm.code), pool)
+            if extent > capacity:
+                failure = ImageCapacityError("literal layout exceeds available RAM or stack space")
+                continue
+            if plan is baseline:
+                baseline_size = size
+            if baseline_size is not None and size > baseline_size:
+                continue
+            count = self.text_instruction_count(asm)
+            score = count, size
+            if best is None or score < best[0]:
+                best = score, plan
+        if best is None:
+            raise failure
+        return best[1]
+
+    def text_instruction_count(self, asm):
+        pc = asm.text_start
+        count = int(bool(pc))  # Execute the jump, skip the table words.
+        if self.target.fixed_instruction_width:
+            return count + (len(asm.code) - pc) // 4
+        while pc < len(asm.code):
+            pc += EXTENDED_FORMS[asm.code[pc]].size
+            count += 1
+        return count
+
     def build(self):
         self.target.validate()
         a = self.a
@@ -2040,18 +2116,19 @@ class Backend:
         bss_alignment = max((g.symbol.type.align for g in bss), default=4)
         needs_heap = self.needs_heap_start()
 
-        def static_layout(text_size):
+        def static_layout(text_size, pool):
             labels = {}
             end = text_size
             for g in data:
                 end = align_up(end, g.symbol.type.align)
                 labels[g.symbol.key] = end
                 end += len(g.data)
-            for label in (*self.constant_pool.values(), *self.symbol_literals.values()):
+            for label in (*pool.values(), *self.symbol_literals.values()):
                 address = align_up(end, 4)
                 labels[label] = address
                 if self.target.load_address + address <= 0xFFFF:
                     end = address + 4
+            file_size = end
             if bss:
                 end = align_up(end, max(4, bss_alignment))
                 labels["@bss.start"] = end
@@ -2065,9 +2142,10 @@ class Backend:
                 labels["__dyn_heap_start"] = end
                 # Allow up to three bytes for runtime heap alignment.
                 end += 3
-            return labels, end
+            return labels, end, file_size
 
-        a.finish(lambda text_size: static_layout(text_size)[0])
+        a, self.constant_pool = self.select_literal_layout(a, static_layout)
+        self.a = a
         for name, segments in self.allocation_ranges.items():
             costs = {}
             for (begin, region), (end, _) in zip(segments, segments[1:]):
@@ -2077,7 +2155,7 @@ class Backend:
                 costs[region] = costs.get(region, 0) + count
             self.allocation_costs[name] = costs
         text_size = len(a.code)
-        _, virtual_end = static_layout(text_size)
+        _, virtual_end, _ = static_layout(text_size, self.constant_pool)
         for g in data:
             a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
             a.emit_data(g.data)
@@ -2121,9 +2199,9 @@ class Backend:
         }
         image = Image(bytes(a.code), symbols, self.target, self.frames)
         if self.target.lowering == "asm":
-            image.assembly = render_assembly(image, text_size, a.control_targets, a.link_targets)
+            image.assembly = render_assembly(image, text_size, a.control_targets, a.link_targets, a.text_start)
         elif self.target.strict_isa:
-            for _ in decode_text(image.binary[:text_size], self.target):
+            for _ in decode_text(image.binary[a.text_start:text_size], self.target):
                 pass
         return image
 

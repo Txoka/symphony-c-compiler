@@ -146,18 +146,22 @@ class TargetTests(unittest.TestCase):
     def test_relaxed_symbolic_add_and_literal_load_at_u16_boundary(self):
         for isa in ("symphony", "comphony"):
             for address in (0xFFFF, 0x10000):
-                with self.subTest(isa=isa, address=address):
-                    asm = Assembler(Target(isa=isa))
-                    asm.add_symbol(1, 2, "data", 3)
-                    asm.load_constant(4, 0x12345678, "data")
-                    asm.label("done")
-                    asm.finish(lambda _: {"data": address})
-                    machine = Machine(asm.code, ram_size=1 << 17, symphony=isa == "symphony")
-                    machine.regs[2] = 17
-                    machine.write(address, 0x12345678, 4)
-                    self.assertEqual(machine.run(asm.labels["done"]), address + 17)
-                    self.assertEqual(machine.regs[4], 0x12345678)
-                    self.assertEqual(machine.steps, 2 if address == 0xFFFF else 7)
+                for pooled in (False, True):
+                    with self.subTest(isa=isa, address=address, pooled=pooled), patch.dict(
+                        OPTIMIZATIONS, low_literal_pool=pooled,
+                    ):
+                        asm = Assembler(Target(isa=isa))
+                        asm.add_symbol(1, 2, "data", 3)
+                        asm.load_constant(4, 0x12345678, "data")
+                        asm.label("done")
+                        asm.finish(lambda _: {"data": address})
+                        machine = Machine(asm.code, ram_size=1 << 17, symphony=isa == "symphony")
+                        machine.regs[2] = 17
+                        machine.write(address, 0x12345678, 4)
+                        self.assertEqual(machine.run(asm.labels["done"]), address + 17)
+                        self.assertEqual(machine.regs[4], 0x12345678)
+                        far_steps = 4 if pooled else 7
+                        self.assertEqual(machine.steps, 2 if address == 0xFFFF else far_steps)
 
     def test_late_branch_cleanup_preserves_external_entries(self):
         for local in (False, True):

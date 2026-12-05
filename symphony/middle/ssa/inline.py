@@ -590,6 +590,17 @@ def hot_leaf_inline_candidates(module):
     tails = {item.extra for fn in module.functions for item in fn.instructions
              if item.op == "direct_tailcall"}
     depths = {}
+
+    def site_depth(caller, label):
+        if caller.name not in depths:
+            cfg = build_cfg(caller)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            depths[caller.name] = {
+                block.label: sum(block.label in loop.blocks for loop in loops)
+                for block in cfg.blocks
+            }
+        return depths[caller.name][label]
+
     choices = {}
     for fn in module.functions:
         calls = sites[fn.name]
@@ -613,19 +624,18 @@ def hot_leaf_inline_candidates(module):
                 continue
         elif (not enabled("hot_predicate_inlining")
               or any(item.op == "load" for item in body)
-              or not any(item.op in ("branch_if", "cbranch_if") for item in body)
-              or len({caller.name for caller, _, _ in calls}) != 1):
+              or not any(item.op in ("branch_if", "cbranch_if") for item in body)):
             continue
-        heat = []
-        for caller, label, _ in calls:
-            if caller.name not in depths:
-                cfg = build_cfg(caller)
-                loops = find_natural_loops(build_dominator_tree(cfg))
-                depths[caller.name] = {
-                    block.label: sum(block.label in loop.blocks for loop in loops)
-                    for block in cfg.blocks
-                }
-            heat.append(depths[caller.name][label])
+        heat = [site_depth(caller, label) for caller, label, _ in calls]
+        # Preserve the local-loop ranking when all sites share one caller.
+        # Otherwise infer heat through one direct edge. The bounded lookback
+        # also prevents recursive paths from compounding the estimate.
+        local = max(heat) > 0 and (memory or len({c.name for c, _, _ in calls}) == 1)
+        if not memory and not local:
+            for index, (caller, _, _) in enumerate(calls):
+                heat[index] += max((site_depth(parent, block)
+                                    for parent, block, _ in sites[caller.name]
+                                    if parent is not caller), default=0)
         if max(heat) == 0:
             continue
         # The call/return pair and argument moves disappear at each site.
@@ -633,9 +643,13 @@ def hot_leaf_inline_candidates(module):
         saving = sum((2 + len(fn.params)) * enabled("loop_depth_weight") ** depth
                      for depth in heat)
         rank = (-saving / (len(body) * (len(calls) - 1)), -saving, fn.name)
-        if memory not in choices or rank < choices[memory]:
-            choices[memory] = rank
-    return [(name, -saving) for _, saving, name in sorted(choices.values())]
+        # A known loop call takes precedence over a frequency inferred
+        # through a caller, which may take a cold branch to reach the leaf.
+        choice = (not local, rank)
+        if memory not in choices or choice < choices[memory]:
+            choices[memory] = choice
+    ranks = sorted(rank for _, rank in choices.values())
+    return [(name, -saving) for _, saving, name in ranks]
 
 
 def repeated_leaf_inline_saving(module, names):
