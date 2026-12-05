@@ -1,6 +1,5 @@
 import json
 import io
-import os
 import subprocess
 import tempfile
 import unittest
@@ -247,23 +246,30 @@ class BenchmarkHistoryTests(unittest.TestCase):
         for result in results:
             self.assertEqual(result["text_screen_sha256"], expected)
 
+    def mock_gcc_driver(self, xgcc, cc1):
+        run_git = subprocess.run
+        responses = {"--version": "test-gcc\n", "-print-prog-name=cc1": str(cc1)}
+
+        def run(command, **kwargs):
+            if command[0] == str(xgcc):
+                return subprocess.CompletedProcess(command, 0, responses[command[1]], "")
+            return run_git(command, **kwargs)
+
+        return patch("tools.benchmark_examples.subprocess.run", side_effect=run)
+
     def test_gcc_identity_allows_a_custom_prefix_without_gcc_source_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             xgcc = root / "xgcc"
             cc1 = root / "cc1"
             libgcc = root / "libgcc.a"
-            xgcc.write_text(
-                "#!/bin/sh\n"
-                "if [ \"$1\" = \"-print-prog-name=cc1\" ]; then\n"
-                f"  echo {cc1}\nelse\n  echo test-gcc\nfi\n"
-            )
-            os.chmod(xgcc, 0o755)
+            xgcc.write_bytes(b"test driver")
             cc1.write_bytes(b"test compiler")
             libgcc.write_bytes(b"test archive")
-            identity = gcc_identity(SimpleNamespace(
-                prefix=root / "custom-prefix", xgcc=xgcc, gcc_dir=root, libgcc=libgcc,
-            ))
+            with self.mock_gcc_driver(xgcc, cc1):
+                identity = gcc_identity(SimpleNamespace(
+                    prefix=root / "custom-prefix", xgcc=xgcc, gcc_dir=root, libgcc=libgcc,
+                ))
         self.assertEqual(identity["commit"], "unknown")
         self.assertIn("cc1_sha256", identity)
         self.assertIn("toolchain_identity_sha256", identity)
@@ -287,21 +293,17 @@ class BenchmarkHistoryTests(unittest.TestCase):
             gcc_dir = prefix / "gcc"
             gcc_dir.mkdir(parents=True)
             xgcc, cc1 = gcc_dir / "xgcc", gcc_dir / "cc1"
-            xgcc.write_text(
-                "#!/bin/sh\n"
-                "if [ \"$1\" = \"-print-prog-name=cc1\" ]; then\n"
-                f"  echo {cc1}\nelse\n  echo test-gcc\nfi\n"
-            )
-            os.chmod(xgcc, 0o755)
+            xgcc.write_bytes(b"test driver")
             cc1.write_bytes(b"test compiler")
             libgcc = root / "libgcc.a"
             libgcc.write_bytes(b"test archive")
             toolchain = SimpleNamespace(
                 prefix=prefix, xgcc=xgcc, gcc_dir=gcc_dir, libgcc=libgcc,
             )
-            clean = gcc_identity(toolchain)
-            version_file.write_text("14.0 plus backend patch\n")
-            patched = gcc_identity(toolchain)
+            with self.mock_gcc_driver(xgcc, cc1):
+                clean = gcc_identity(toolchain)
+                version_file.write_text("14.0 plus backend patch\n")
+                patched = gcc_identity(toolchain)
         self.assertEqual(clean["commit"], patched["commit"])
         self.assertFalse(clean["source_dirty"])
         self.assertTrue(patched["source_dirty"])
@@ -358,7 +360,7 @@ class BenchmarkHistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             prefix = Path(directory) / "gcc-cache" / "build-stage1"
             command = gcc_build_command(prefix)
-            self.assertEqual(command[-2:], ["--cache", str(prefix.parent)])
+            self.assertEqual(command[-2:], ["--cache", str(prefix.parent.resolve())])
             with self.assertRaisesRegex(ValueError, "ending in build-stage1"):
                 gcc_build_command(Path(directory) / "custom-layout")
 
@@ -380,7 +382,7 @@ class BenchmarkHistoryTests(unittest.TestCase):
                 benchmark_main()
             self.assertEqual(exit_result.exception.code, 2)
             self.assertIn("still missing after build", stderr.getvalue())
-            self.assertEqual(build.call_args.args[0][-2:], ["--cache", str(prefix.parent)])
+            self.assertEqual(build.call_args.args[0][-2:], ["--cache", str(prefix.parent.resolve())])
 
     def test_frame_description_uses_the_first_post_warmup_frame(self):
         self.assertIn("starts with frame 4", frame_measurement_description())
