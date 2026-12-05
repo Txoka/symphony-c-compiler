@@ -257,6 +257,12 @@ exact linked-size winner. The estimate tracks distinct live ranges, ABI
 register classes, and spill and frame cost. The diagnostics have no effect
 on the generated image.
 
+Use `--opt memory_variant_estimated_selection=true` to choose between the
+ordinary and alias-aware memory variants using the estimated size before
+emission. The compiler still links the chosen image and checks the exact
+growth limit. The default compares linked sizes. Shadow mode takes precedence
+if both options are enabled.
+
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
 remove a private helper. `--opt forwarding_inline_trial_limit=3` controls how

@@ -830,12 +830,24 @@ class Compiler:
         ):
             candidate = trial
         shadow = None
-        if candidate is not None and optimization_enabled("memory_variant_shadow"):
-            start = perf_counter_ns()
-            pairs = [(old, new) for old, new in zip(ir.functions, candidate.functions, strict=True)
-                     if old.instructions != new.instructions]
-            shadow = compare_memory_costs(pairs, self.target)
-            shadow["estimate_ns"] = perf_counter_ns() - start
+        if candidate is not None:
+            observe = optimization_enabled("memory_variant_shadow")
+            select = optimization_enabled("memory_variant_estimated_selection")
+            if observe or select:
+                start = perf_counter_ns()
+                pairs = [(old, new) for old, new in zip(ir.functions, candidate.functions, strict=True)
+                         if old.instructions != new.instructions]
+                estimate = compare_memory_costs(pairs, self.target)
+                if observe:
+                    shadow = estimate
+                    shadow["estimate_ns"] = perf_counter_ns() - start
+                elif estimate["predicted_size"] == "ordinary":
+                    candidate = None
+                else:
+                    try:
+                        return self._finish_after_memory(frontend, candidate)
+                    except (ConditionalBranchRangeError, ImageCapacityError):
+                        candidate = None
         start = perf_counter_ns() if shadow is not None else None
         best, inline_trial = self._finish_after_memory(frontend, ir)
         if shadow is not None:
