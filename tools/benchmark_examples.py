@@ -3,7 +3,7 @@
 
 Requires SYMPHONY_GCC_PREFIX to name the stage-1 GCC build described in
 gcc-backend/symphony-gcc/README.md.  Results are same-ISA emulator instruction
-steps, not host wall-clock time.
+steps and host compilation wall time, measured separately.
 """
 
 import argparse
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT)]
@@ -135,6 +136,7 @@ def run_current(source, inputs, max_steps, continuous=False, *, filename="<input
     # Compare program execution, not dyncc's optional standalone BSS clearing
     # loop.  GCC's raw-image linker likewise leaves .bss zero-filled by the
     # loader/emulator, so assume-zeroed is the equivalent dyncc configuration.
+    started = perf_counter_ns()
     result = compile_source(
         source,
         filename=str(filename),
@@ -142,6 +144,7 @@ def run_current(source, inputs, max_steps, continuous=False, *, filename="<input
             isa="symphony", ram_size=1 << 24, bss_mode="assume-zeroed"
         ),
     )
+    compile_ns = perf_counter_ns() - started
     machine = Machine(result.image.binary, ram_size=1 << 24, inputs=inputs, symphony=True)
     halt = result.image.symbols.get("_halt", 0xffffffff)
     if continuous:
@@ -151,19 +154,21 @@ def run_current(source, inputs, max_steps, continuous=False, *, filename="<input
     else:
         return_value = _run(machine, halt, max_steps)
         instructions = machine.steps
-    return example_measurement(machine, result.image.symbols, len(result.image.binary),
-                               instructions, return_value, continuous)
+    return dict(example_measurement(machine, result.image.symbols, len(result.image.binary),
+                                    instructions, return_value, continuous), compile_ns=compile_ns)
 
 
 def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuous=False,
             *, include_dir=None):
     include_flags = (f"-I{include_dir}",) if include_dir is not None else ()
+    started = perf_counter_ns()
     objects = [toolchain.compile_and_assemble(
         source, tmp, name=name, optimize=optimize,
         extra_flags=(*include_flags, "-include", str(ROOT / "tools" / "benchmark_printf.h")),
     )]
     objects += toolchain.full_runtime_objects(tmp, optimize=optimize)
     image, symbols, entry = toolchain.link(objects, entry_symbol="main")
+    compile_ns = perf_counter_ns() - started
     load_size = toolchain.last_load_size
     # Toolchain.run_image intentionally has no input argument because its test
     # cases mostly use pure programs; benchmarks need the emulator protocol.
@@ -183,7 +188,8 @@ def run_gcc(toolchain, source, name, inputs, optimize, max_steps, tmp, continuou
     # The GCC linker materializes virtual .bss as trailing zero bytes so the
     # emulator reserves its addresses.  Those bytes are not part of a load
     # image and dyncc's assume-zeroed mode does not serialize them either.
-    return example_measurement(machine, symbols, load_size, instructions, return_value, continuous)
+    return dict(example_measurement(machine, symbols, load_size, instructions, return_value, continuous),
+                compile_ns=compile_ns)
 
 
 def example_measurement(machine, symbols, size, instructions, return_value, continuous):
@@ -214,6 +220,11 @@ def example_measurement(machine, symbols, size, instructions, return_value, cont
 
 def cell(value):
     return "—" if value is None else f"{value:,}"
+
+
+def compile_cell(measurement):
+    elapsed = measurement.get("compile_ns")
+    return "—" if elapsed is None else f"{elapsed / 1e9:.3f}"
 
 
 def fps_cell(instructions):
@@ -282,7 +293,9 @@ def selfhost_project_image():
 def run_selfhost_benchmark(persistent, max_steps):
     """Measure Python-generated stage 0 compiling the complete C compiler."""
     target = Target(isa="symphony-ext", ram_size=1 << 24, bss_mode="assume-zeroed")
+    started = perf_counter_ns()
     stage0 = build_stage0(target)
+    compile_ns = perf_counter_ns() - started
     stage1, steps = compile_stage(
         stage0.image.binary, persistent, 0, max_steps, True
     )
@@ -290,6 +303,7 @@ def run_selfhost_benchmark(persistent, max_steps):
         "status": "ok",
         "target": asdict(target),
         "compiler_bytes": len(stage0.image.binary),
+        "compile_ns": compile_ns,
         "output_bytes": len(stage1),
         "output_sha256": digest_bytes(stage1),
         "instructions": steps,
@@ -299,6 +313,7 @@ def run_selfhost_benchmark(persistent, max_steps):
 def run_gcc_selfhost(toolchain, persistent, optimize, max_steps, tmp):
     """Build the complete C compiler with GCC and run the same workload."""
     include_flag = f"-I{ROOT / 'selfhost' / 'include'}"
+    started = perf_counter_ns()
     objects = []
     for index, relative in enumerate(STAGE0_SOURCES):
         path = ROOT / "selfhost" / relative
@@ -313,6 +328,7 @@ def run_gcc_selfhost(toolchain, persistent, optimize, max_steps, tmp):
         tmp, optimize=optimize, include_jump=True
     )
     image, _symbols, entry = toolchain.link(objects, entry_symbol="main")
+    compile_ns = perf_counter_ns() - started
     # The linker may prepend far-call trampolines. They are real load-image
     # text and must be counted; only the trailing virtual BSS is excluded.
     load_size = toolchain.last_load_size
@@ -339,6 +355,7 @@ def run_gcc_selfhost(toolchain, persistent, optimize, max_steps, tmp):
     return {
         "status": "ok",
         "compiler_bytes": load_size,
+        "compile_ns": compile_ns,
         "output_bytes": output_size,
         "output_sha256": digest_bytes(record[4:4 + output_size]),
         "instructions": machine.steps,
@@ -614,14 +631,16 @@ def main():
         "",
         "## Bounded examples",
         "",
+        "Compile seconds measure host wall time through linking. Compare timings on the same host under similar load.",
+        "",
         "These programs terminate. Their instruction columns count execution from entry through termination using the documented deterministic inputs.",
         "",
-        "| Example | Inputs | SCC bytes | SCC instructions | GCC -Os bytes | GCC -Os instructions | GCC -O2 bytes | GCC -O2 instructions |",
-        "|---|---|---:|---:|---:|---:|---:|---:|",
+        "| Example | Inputs | SCC bytes | SCC instructions | SCC compile s | GCC -Os bytes | GCC -Os instructions | GCC -Os compile s | GCC -O2 bytes | GCC -O2 instructions | GCC -O2 compile s |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in bounded_rows:
         scc, os_, o2 = row["measurements"]
-        lines.append(f"| `{row['name']}` | `{row['inputs']}` | {cell(scc.get('image_bytes'))} | {cell(scc.get('instructions'))} | {cell(os_.get('image_bytes'))} | {cell(os_.get('instructions'))} | {cell(o2.get('image_bytes'))} | {cell(o2.get('instructions'))} |")
+        lines.append(f"| `{row['name']}` | `{row['inputs']}` | {cell(scc.get('image_bytes'))} | {cell(scc.get('instructions'))} | {compile_cell(scc)} | {cell(os_.get('image_bytes'))} | {cell(os_.get('instructions'))} | {compile_cell(os_)} | {cell(o2.get('image_bytes'))} | {cell(o2.get('instructions'))} | {compile_cell(o2)} |")
     lines += [
         "",
         "## Unbounded frame benchmarks",
@@ -632,24 +651,24 @@ def main():
         "",
         f"New unbounded examples must expose one measurable framebuffer presentation per completed frame. Double buffering should publish the newly completed back buffer, naturally alternating the framebuffer address. A different frame system is also valid, including a single-buffer renderer, but it must explicitly re-submit or change the framebuffer selection once—and only once—after every completed frame. The first framebuffer selection is setup; cursor/configuration updates and all screen settings other than `1` are not frame boundaries. A workload that does not reach frame {FRAME_WARMUP_COUNT + FRAME_SAMPLE_COUNT} within the frame instruction budget is reported as a failed measurement.",
         "",
-        f"| Example | Inputs | SCC bytes | SCC instructions / {FRAME_SAMPLE_COUNT} frames | SCC FPS @ 1 GHz | GCC -Os bytes | GCC -Os instructions / {FRAME_SAMPLE_COUNT} frames | GCC -Os FPS @ 1 GHz | GCC -O2 bytes | GCC -O2 instructions / {FRAME_SAMPLE_COUNT} frames | GCC -O2 FPS @ 1 GHz |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| Example | Inputs | SCC bytes | SCC instructions / {FRAME_SAMPLE_COUNT} frames | SCC FPS @ 1 GHz | SCC compile s | GCC -Os bytes | GCC -Os instructions / {FRAME_SAMPLE_COUNT} frames | GCC -Os FPS @ 1 GHz | GCC -Os compile s | GCC -O2 bytes | GCC -O2 instructions / {FRAME_SAMPLE_COUNT} frames | GCC -O2 FPS @ 1 GHz | GCC -O2 compile s |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in frame_rows:
         scc, os_, o2 = row["measurements"]
-        lines.append(f"| `{row['name']}` | `{row['inputs']}` | {cell(scc.get('image_bytes'))} | {cell(scc.get('instructions'))} | {fps_cell(scc.get('instructions'))} | {cell(os_.get('image_bytes'))} | {cell(os_.get('instructions'))} | {fps_cell(os_.get('instructions'))} | {cell(o2.get('image_bytes'))} | {cell(o2.get('instructions'))} | {fps_cell(o2.get('instructions'))} |")
+        lines.append(f"| `{row['name']}` | `{row['inputs']}` | {cell(scc.get('image_bytes'))} | {cell(scc.get('instructions'))} | {fps_cell(scc.get('instructions'))} | {compile_cell(scc)} | {cell(os_.get('image_bytes'))} | {cell(os_.get('instructions'))} | {fps_cell(os_.get('instructions'))} | {compile_cell(os_)} | {cell(o2.get('image_bytes'))} | {cell(o2.get('instructions'))} | {fps_cell(o2.get('instructions'))} | {compile_cell(o2)} |")
     lines += [
         "",
         "## Self-host compiler benchmark",
         "",
         "Each row builds the complete self-hosted C compiler with that compiler, then runs it on the same packed compiler project to produce stage 1. Runtime is native-emulator target instruction steps, not host wall-clock time or a hardware cycle estimate. GCC sizes exclude zero-filled BSS, as in the example table.",
         "",
-        "| Compiler build | Compiler bytes | Compiled output bytes | Compilation instructions |",
-        "|---|---:|---:|---:|",
+        "| Compiler build | Compiler bytes | Compiled output bytes | Compilation instructions | Stage 0 compile s |",
+        "|---|---:|---:|---:|---:|",
     ]
     for label, measurement in zip(("SCC", "GCC -O0", "GCC -Os", "GCC -O2"), selfhost_rows):
         lines.append(
-            f"| {label} | {cell(measurement.get('compiler_bytes'))} | {cell(measurement.get('output_bytes'))} | {cell(measurement.get('instructions'))} |"
+            f"| {label} | {cell(measurement.get('compiler_bytes'))} | {cell(measurement.get('output_bytes'))} | {cell(measurement.get('instructions'))} | {compile_cell(measurement)} |"
         )
     if notes:
         lines += ["", "## Failed measurements", "", *notes]

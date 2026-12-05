@@ -125,6 +125,19 @@ class BenchmarkHistoryTests(unittest.TestCase):
             ],
         )
 
+    def test_compile_time_delta_requires_present_and_matching_workloads(self):
+        before = artifact({"status": "ok", "compile_ns": 10_000_000})
+        after = artifact({"status": "ok", "compile_ns": 12_500_000})
+        self.assertEqual(compare_artifacts(before, after)["deltas"], [
+            {"subject": ["example", "example.c", "scc"], "metric": "compile_ns",
+             "before": 10_000_000, "after": 12_500_000,
+             "absolute_delta": 2_500_000, "percent_delta": 25.0},
+        ])
+        after["examples"][0]["source_sha256"] = "b" * 64
+        self.assertEqual(compare_artifacts(before, after)["deltas"], [])
+        legacy = artifact({"status": "ok"})
+        self.assertEqual(compare_artifacts(legacy, before)["deltas"], [])
+
     def test_different_workloads_have_no_instruction_delta(self):
         for change in ("inputs", "mode", "window", "source", "legacy"):
             with self.subTest(change=change):
@@ -214,6 +227,7 @@ class BenchmarkHistoryTests(unittest.TestCase):
             (), 10_000,
         )
         self.assertEqual(measurement["return_value"], 9)
+        self.assertGreater(measurement["compile_ns"], 0)
         self.assertIsInstance(measurement["observable_output_sha256"], str)
 
     @unittest.skipUnless((ROOT / ".cache/symphony-gcc/build-stage1/gcc/xgcc").is_file(),
