@@ -28,12 +28,34 @@ class DominatorTree:
     frontier: dict[str, set[str]]
     children: dict[str, list[str]]
 
+    intervals: dict[str, tuple[int, int]]
+
     def dominates(self, a: str, b: str) -> bool:
-        while b != a:
-            if b not in self.idom or self.idom[b] == b:
-                return False
-            b = self.idom[b]
-        return True
+        if a == b:
+            return True
+        enclosing = self.intervals.get(a)
+        enclosed = self.intervals.get(b)
+        return (enclosing is not None and enclosed is not None
+                and enclosing[0] <= enclosed[0] < enclosing[1])
+
+
+def _subtree_intervals(entry, children):
+    """Number subtrees in preorder without recursion or a parent-chain walk."""
+    intervals = {}
+    starts = {entry: 0}
+    next_index = 1
+    stack = [(entry, iter(children[entry]))]
+    while stack:
+        block, successors = stack[-1]
+        child = next(successors, None)
+        if child is None:
+            intervals[block] = (starts[block], next_index)
+            stack.pop()
+        else:
+            starts[child] = next_index
+            next_index += 1
+            stack.append((child, iter(children[child])))
+    return intervals
 
 
 def _reverse_postorder(cfg: ControlFlowGraph) -> list[str]:
@@ -66,7 +88,7 @@ def _intersect(idom, position, a, b):
 def build_dominator_tree(cfg: ControlFlowGraph) -> DominatorTree:
     order = _reverse_postorder(cfg)
     if not order:
-        return DominatorTree(cfg, [], {}, {}, {})
+        return DominatorTree(cfg, [], {}, {}, {}, {})
     position = {block: i for i, block in enumerate(order)}
     entry = order[0]
     idom = {entry: entry}
@@ -104,7 +126,8 @@ def build_dominator_tree(cfg: ControlFlowGraph) -> DominatorTree:
         if block != entry:
             children[parent].append(block)
 
-    return DominatorTree(cfg, order, idom, frontier, children)
+    return DominatorTree(cfg, order, idom, frontier, children,
+                         _subtree_intervals(entry, children))
 
 
 def find_natural_loops(dominators: DominatorTree) -> list[Loop]:
