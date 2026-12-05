@@ -14,7 +14,11 @@
   loop optimizations. Add alias-aware load hoisting, scalar forwarding,
   supported affine reductions and broader address recurrence selection.
 - Evaluate bounded full and partial unrolling together with specialization and
-  call-site inlining. The default linked-image growth limit is 10%.
+  call-site inlining. The default linked-image growth limit is 10%. Score
+  compatible changes as a batch and keep exhaustive search available.
+- Reuse optimized function IR, interference graphs, assembly fragments and
+  linked layouts across compiler trials. Keep the estimated memory variant
+  selector opt-in.
 - Optimize predicate branches, low-address function placement and symbolic
   addressing. Reuse known register values and choose between immediate
   operands and shared literal pool loads after layout.
@@ -25,6 +29,7 @@
 
 - Measure `quicksort.c` and `quicksort_16.c` to termination and retain both
   in the maintained example suite.
+- Record host compilation time in regression benchmarks.
 - Save versioned JSON benchmark history with toolchain provenance and
   compatibility checks for inputs and measurement windows. Compare formatted
   output using the target GCC runtime's supported calling conventions.
