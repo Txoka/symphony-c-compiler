@@ -217,13 +217,12 @@ The growth scheduler has three independent settings:
   The compiler checks the actual linked program against both configured
   limits before accepting a proposal.
 
-The default `growth_group_tradeoff=false` preserves the marginal savings
-requirement. The compiler checks uncertain additions against a linked prefix.
-A candidate whose estimated savings can pay for the entire allowed image
-already meets that requirement for any feasible marginal. Setting
-`growth_group_tradeoff=true` applies the savings-per-byte requirement to the
-combined proposal. A size decrease in one member can then pay for growth in
-another. Both modes enforce the same cap on the final linked image.
+By default, `growth_group_tradeoff=true` applies the savings-per-byte
+requirement to the combined proposal. A size decrease in one member can pay
+for growth in another. Set `--opt growth_group_tradeoff=false` to apply the
+requirement to each addition. In that mode the compiler checks uncertain
+additions against a linked prefix. Both modes enforce the same cap on the
+final linked image.
 
 Use `--opt bounded_growth_search=false` to reprice every available alternative
 with whole-program lowering at each step. It uses the selected frequency model

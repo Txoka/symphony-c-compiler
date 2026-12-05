@@ -57,8 +57,8 @@ OPTIMIZATIONS = {
     "growth_frequency_model": "call-depth",
     "growth_batch_trials": True,
     "growth_local_pricing": True,
-    # Opt in to charging an entire portfolio as one savings/size decision.
-    "growth_group_tradeoff": False,
+    # Evaluate the estimated savings per byte of a portfolio as a group.
+    "growth_group_tradeoff": True,
     # Price partial inlining of cheap parameter guards in the shared budget.
     "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.

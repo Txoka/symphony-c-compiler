@@ -59,10 +59,10 @@ class GrowthSchedulerTests(unittest.TestCase):
         def lower(frontend, trial):
             return {("cheap",): cheap, ("costly",): costly, ("cheap", "costly"): joint}[tuple(trial)], None
 
-        for group, expected in ((False, cheap), (True, joint)):
+        for override, expected in (({}, joint), ({"growth_group_tradeoff": False}, cheap)):
             with (
-                self.subTest(group=group),
-                optimization_settings({"growth_group_tradeoff": group, "growth_local_pricing": False,
+                self.subTest(override=override),
+                optimization_settings({**override, "growth_local_pricing": False,
                                        "growth_batch_trials": True, "min_savings_per_byte": 1}),
                 patch("symphony.compiler.inline_growth_choices", side_effect=lambda trial, names: trial.extend(names)),
                 patch("symphony.compiler.inline_single_call_functions"),
