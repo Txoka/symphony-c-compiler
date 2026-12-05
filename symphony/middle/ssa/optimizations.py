@@ -58,6 +58,7 @@ OPTIMIZATIONS = {
     "growth_batch_trials": True,
     "reuse_function_fragments": True,
     "link_size_bounds": True,
+    "reuse_link_layout": True,
     "growth_local_pricing": True,
     # Evaluate the estimated savings per byte of a portfolio as a group.
     "growth_group_tradeoff": True,

@@ -29,8 +29,40 @@ class FunctionFragmentTests(unittest.TestCase):
                     opts = {"max_growth_percent": 100}
                     old = compile_source(source, target=target, optimizations={
                         **opts, "reuse_function_fragments": False, "link_size_bounds": False,
+                        "reuse_link_layout": False,
                     }).image
                     new = compile_source(source, target=target, optimizations=opts).image
                     self.assertEqual(new.binary, old.binary)
                     self.assertEqual(new.symbols, old.symbols)
                     self.assertEqual(new.assembly, old.assembly)
+
+    def test_link_cache_distinguishes_static_layouts_and_copies_results(self):
+        from unittest.mock import patch
+
+        from symphony.targets.symphony.assembler import Assembler, reuse_link_layouts
+
+        target = Target(isa="comphony-ext")
+        original = Assembler._finish
+        misses = []
+
+        def finish(assembler, symbols):
+            misses.append(assembler)
+            original(assembler, symbols)
+
+        def link(static_address):
+            assembler = Assembler(target)
+            assembler.address(1, "data")
+            assembler.finish(lambda _: {"data": static_address}, static_key=static_address)
+            return assembler
+
+        with reuse_link_layouts(), patch.object(Assembler, "_finish", finish):
+            first = link(32)
+            near_bytes = bytes(first.code)
+            first.code.clear()
+            first.labels.clear()
+            second = link(32)
+            far = link(0x10000)
+        self.assertEqual(len(misses), 2)
+        self.assertEqual(bytes(second.code), near_bytes)
+        self.assertEqual(second.labels["data"], 32)
+        self.assertGreater(len(far.code), len(second.code))

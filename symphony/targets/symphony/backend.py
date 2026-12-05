@@ -2046,12 +2046,13 @@ class Backend:
             marks.append(len(a.code))
             self.allocation_ranges[f.name] = segments
 
-    def select_literal_layout(self, assembler, layout):
+    def select_literal_layout(self, assembler, layout, static_key):
         original = self.constant_pool
         sites = assembler.literal_candidates
         baseline = assembler, original
         if not assembler.compare_literals or not (sites or original):
-            assembler.finish(lambda size: layout(size, original)[0])
+            assembler.finish(lambda size: layout(size, original)[0],
+                             static_key=(static_key, tuple(original.values())))
             return baseline
 
         def with_slots(selected):
@@ -2092,7 +2093,8 @@ class Backend:
                 if min_extent > capacity:
                     continue
             try:
-                asm.finish(lambda size: layout(size, pool)[0])
+                asm.finish(lambda size: layout(size, pool)[0],
+                           static_key=(static_key, tuple(pool.values())))
             except (ConditionalBranchRangeError, BranchScratchConflict) as exc:
                 failure = exc
                 continue
@@ -2245,7 +2247,12 @@ class Backend:
                 end += 3
             return labels, end, file_size
 
-        a, self.constant_pool = self.select_literal_layout(a, static_layout)
+        static_key = (
+            tuple((g.symbol.key, g.symbol.type.align, len(g.data)) for g in data),
+            tuple((g.symbol.key, g.symbol.type.align, len(g.data)) for g in bss),
+            bss_alignment, needs_heap, tuple(self.symbol_literals.values()),
+        )
+        a, self.constant_pool = self.select_literal_layout(a, static_layout, static_key)
         self.a = a
         for name, segments in self.allocation_ranges.items():
             costs = {}

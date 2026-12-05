@@ -1,7 +1,9 @@
 """Symbolic Symphony-family assembly, relocation, and layout relaxation."""
 
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
 
@@ -10,6 +12,19 @@ from ...middle.ssa.optimizations import enabled
 from . import isa
 from .abi import ABI
 from .strict import EXTENDED_FORMS
+
+
+_link_layout_cache = ContextVar("link_layout_cache", default=None)
+
+
+@contextmanager
+def reuse_link_layouts():
+    """Keep recent exact linker results within one compilation."""
+    token = _link_layout_cache.set(OrderedDict() if enabled("reuse_link_layout") else None)
+    try:
+        yield
+    finally:
+        _link_layout_cache.reset(token)
 
 
 class ConditionalBranchRangeError(CompileError):
@@ -368,7 +383,34 @@ class Assembler:
         # finish accepts a new low pool only when it reduces total text.
         return minimum, len(self.code)
 
-    def finish(self, data_symbols=None):
+    def finish(self, data_symbols=None, *, static_key=None):
+        """Reuse only when text, relocations and the static layout agree."""
+        cache = _link_layout_cache.get()
+        if cache is None or static_key is None:
+            self._finish(data_symbols)
+            return
+        key = (self.target, static_key, bytes(self.code), tuple(self.fixups), tuple(self.labels.items()),
+               frozenset(self.local_labels), tuple(self.control_targets.items()),
+               tuple(self.link_targets.items()), tuple(self.measurement_offsets))
+        result = cache.get(key)
+        if result is None:
+            self._finish(data_symbols)
+            cache[key] = (bytes(self.code), self.labels.copy(), self.control_targets.copy(),
+                          self.link_targets.copy(), tuple(self.measurement_offsets), self.text_start)
+            if len(cache) > 16:
+                cache.popitem(last=False)
+            return
+
+        cache.move_to_end(key)
+        code, labels, targets, links, offsets, self.text_start = result
+        self.code = bytearray(code)
+        self.labels = labels.copy()
+        self.control_targets = targets.copy()
+        self.link_targets = links.copy()
+        self.measurement_offsets = list(offsets)
+        self.fixups.clear()
+
+    def _finish(self, data_symbols=None):
         """Resolve code and static addresses together with the final text size."""
         load_address = 0 if self.target.pic else self.target.load_address
         short_sizes = {

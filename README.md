@@ -238,6 +238,10 @@ its own layout. `--opt link_size_bounds=false` disables early rejection of
 literal layouts whose minimum possible size exceeds the current baseline
 or target capacity.
 
+Within a compilation, the linker can reuse an exact text layout when the
+target, emitted text, fixups, symbols and static section layout match.
+Use `--opt reuse_link_layout=false` to disable this cache.
+
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
 remove a private helper. `--opt forwarding_inline_trial_limit=3` controls how
