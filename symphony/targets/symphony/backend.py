@@ -1173,14 +1173,6 @@ class Backend:
         # A small global allocation across the complete CFG. Values live over a
         # real call use callee-saved homes; ordinary branches preserve r3-r6.
         # Saving only selected registers keeps low-pressure functions inexpensive.
-        scores = {
-            value: sum(len(item.args) for item in definitions.get(value, ()))
-            + sum(
-                instruction.args.count(value)
-                for instruction in instructions
-            )
-            for value in live_values
-        }
         definition_indexes = {}
         use_indexes = {}
         call_indexes = []
@@ -1199,6 +1191,13 @@ class Backend:
                 and instruction.extra in ("*", "/", "%")
             ):
                 call_indexes.append(index)
+
+        # The use index contains one entry per operand, including repeated
+        # operands of the same instruction. Reuse it to price each value.
+        scores = {
+            value: sum(len(item.args) for item in definitions[value]) + len(use_indexes[value])
+            for value in live_values
+        }
 
         pinned = {}
         for index, instruction in enumerate(instructions):
