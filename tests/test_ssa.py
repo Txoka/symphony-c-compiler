@@ -43,6 +43,7 @@ from symphony.middle.ssa import (
     lower_self_tail_calls_to_loops,
     pair_unsigned_divmod,
 )
+from symphony.middle.ssa.induction import scale_bounded_inductions
 from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.middle.ssa.destruct import _sequentialize
 from symphony.middle.ssa.allocate import (
@@ -581,6 +582,33 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual(optimized[2].extra, ("!=", "body"))
         self.assertEqual(function.instructions, original)
 
+    def test_scaled_induction_preserves_unsigned_exit_order(self):
+        for limit, transforms in ((10, True), (0x80000000, False)):
+            with self.subTest(limit=limit):
+                function = FunctionIR("scale", [], [], [
+                    BasicBlock("entry", [
+                        Instruction("const", 0, (), UINT, 0),
+                        Instruction("const", 1, (), UINT, limit),
+                        Instruction("const", 2, (), UINT, 1),
+                        Instruction("jump", extra="head"),
+                    ]),
+                    BasicBlock("head", [
+                        Instruction("phi", 3, (), UINT, (("entry", 0), ("body", 6))),
+                        Instruction("cbranch_if", args=(3, 1), type=UINT, extra=(">=", "exit")),
+                    ]),
+                    BasicBlock("body", [
+                        Instruction("binary", 4, (3, 2), UINT, "<<"),
+                        Instruction("binary", 5, (3, 2), UINT, "<<"),
+                        Instruction("binary", 6, (3, 2), UINT, "+"),
+                        Instruction("jump", extra="head"),
+                    ]),
+                    BasicBlock("exit", [Instruction("return")]),
+                ], 7)
+                self.assertEqual(scale_bounded_inductions(function), transforms)
+                verify(function)
+                body = function.blocks[2]
+                self.assertEqual(body.instructions[0].op, "copy" if transforms else "binary")
+
     def test_allocator_marks_call_crossing_values_and_interference(self):
         function = FunctionIR("alloc", [], [], [BasicBlock("entry", [
             Instruction("const", 0, (), INT, 1),
@@ -1039,6 +1067,29 @@ class InlineTestsContinued(unittest.TestCase):
             ),
             7,
         )
+
+    def test_size_aware_inlining_removes_a_repeated_small_callee(self):
+        from symphony.compiler import compile_source
+
+        source = """
+            #include <symphony.h>
+            int increment(int x) { return x + 1; }
+            int main(void) {
+                int x = input();
+                int y = input();
+                return increment(x) + increment(y) + increment(x ^ y);
+            }
+        """
+        target = Target(isa="symphony")
+        with patch.dict(OPTIMIZATIONS, size_aware_repeated_inlining=False):
+            baseline = compile_source(source, target=target)
+        optimized = compile_source(source, target=target)
+        self.assertIn("increment", baseline.image.symbols)
+        self.assertNotIn("increment", optimized.image.symbols)
+        self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
+        machine = Machine(optimized.image.binary, symphony=True, inputs=(3, 5))
+        machine.run(optimized.image.symbols["_halt"])
+        self.assertEqual(machine.regs[1], 17)
 
     def test_multiple_call_sites_are_not_inlined(self):
         self.assertEqual(

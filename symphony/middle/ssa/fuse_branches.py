@@ -1,5 +1,6 @@
 """Fuse single-use comparison values into conditional branches."""
 
+from ..analysis.cfg import build_cfg
 from ..ir import INVERT_COMPARISON, BasicBlock, Instruction
 from ..model import INT
 
@@ -128,6 +129,71 @@ def fuse_comparison_branches(function):
         for block in blocks
     ]
     return True
+
+
+def materialize_boolean_diamonds(function):
+    """Replace side-effect-free branches assigning 0/1 with an SSA compare."""
+    changed = False
+    while _fold_boolean_diamond(function):
+        changed = True
+    return changed
+
+
+def _fold_boolean_diamond(function):
+    cfg = build_cfg(function)
+    definitions = {
+        item.dst: item for block in cfg.blocks for item in block.instructions
+        if item.dst is not None
+    }
+    for source in cfg.blocks:
+        branch = source.terminator()
+        if branch is None or branch.op != "cbranch_if" or len(source.successors) != 2:
+            continue
+        operator, target = branch.extra
+        taken = cfg.label_blocks.get(target, target)
+        other = next(label for label in source.successors if label != taken)
+        arms = [cfg.by_label[label] for label in (taken, other)]
+        if any(
+            arm.predecessors != [source.label] or len(arm.successors) != 1
+            or any(item.op not in ("label", "const", "jump") for item in arm.instructions)
+            for arm in arms
+        ) or arms[0].successors != arms[1].successors:
+            continue
+        join = cfg.by_label[arms[0].successors[0]]
+        if join.label == source.label or set(join.predecessors) != {taken, other}:
+            continue
+        phis = [item for item in join.instructions if item.op == "phi"]
+        if len(phis) != 1 or not phis[0].type.integer:
+            continue
+        phi = phis[0]
+        inputs = dict(phi.extra)
+        truth, falsehood = (definitions.get(inputs.get(label)) for label in (taken, other))
+        if (truth is None or falsehood is None or truth.op != "const"
+                or falsehood.op != "const" or {truth.extra, falsehood.extra} != {0, 1}):
+            continue
+        arm_values = {item.dst for arm in arms for item in arm.instructions if item.dst is not None}
+        if any(
+            value in arm_values
+            for block in cfg.blocks if block.label not in (taken, other)
+            for item in block.instructions if item is not phi
+            for value in ((v for _, v in item.extra) if item.op == "phi" else item.args)
+        ):
+            continue
+        predicate = phi.dst
+        if phi.type != branch.type:
+            predicate = function.values
+            function.values += 1
+        source.instructions[-1:] = [Instruction(
+            "binary", predicate, branch.args, branch.type,
+            operator if truth.extra == 1 else INVERT_COMPARISON[operator],
+        )]
+        if predicate != phi.dst:
+            source.instructions.append(Instruction("cast", phi.dst, (predicate,), phi.type))
+        source.instructions.append(Instruction("jump", extra=join.label))
+        join.instructions.remove(phi)
+        function.blocks = [block for block in cfg.blocks if block.label not in (taken, other)]
+        return True
+    return False
 
 
 def fuse_sign_bit_branches(function):

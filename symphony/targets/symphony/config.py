@@ -16,6 +16,10 @@ MAX_ASM_DATA_BITS = 64
 MEMORY_SAFETY_MODES = ("off", "partial", "full", "on")
 
 
+class ImageCapacityError(CompileError):
+    """The linked image and stack frames exceed available target RAM."""
+
+
 @dataclass(frozen=True)
 class Target:
     ram_size: int = 16 * 1024 * 1024

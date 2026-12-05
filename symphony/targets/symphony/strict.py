@@ -98,3 +98,24 @@ def decode_text(code, target):
             raise CompileError(f"invalid strict encoding at {address:#x}: {encoded.hex(' ')}")
         yield offset, form.mnemonic, operands
         offset += size
+
+
+def preserves_registers(code, target, registers):
+    """Check a straight-line run of encoded instructions for register writes."""
+    forms = STOCK_FORMS if target.strict_isa else EXTENDED_FORMS
+    offset = 0
+    while offset < len(code):
+        form = forms.get(code[offset])
+        if form is None or form.mnemonic in isa.JUMP or form.mnemonic == "halt":
+            return False
+        size = target.fixed_instruction_width or form.size
+        if offset + size > len(code):
+            return False
+        if form.operands and form.operands[0] == "d":
+            destination = code[offset + 1] >> 4
+            if destination in registers:
+                return False
+        if form.mnemonic == "cmp" and isa.Register.FLAGS in registers:
+            return False
+        offset += size
+    return True

@@ -385,3 +385,12 @@ class CompilerIntegrationTests(unittest.TestCase):
                 compile_and_run(
                     f"int main(void) {{ {body} }}", expected & 0xFFFFFFFF
                 )
+        for a, b in ((100, 7), (0xFFFFFFFF, 1), (0xFFFFFFFF, 0x80000001),
+                     (0x80000001, 0x80000001), (5, 0x90000000), (7, 0)):
+            with self.subTest(dividend=a, divisor=b):
+                compile_and_run(
+                    "#include <symphony.h>\n"
+                    "int main(void) { unsigned a=input(), b=input(); return a%b; }",
+                    a % b if b else 0,
+                    inputs=(a, b),
+                )

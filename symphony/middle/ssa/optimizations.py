@@ -10,7 +10,34 @@ verification and destruction, intrinsic lowering, and target legalization
 cannot be disabled through this registry.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from math import isfinite
+
+
 OPTIMIZATIONS = {
+    # Optional loop and allocation alternatives share one linked-image budget.
+    "early_trip_unrolling": True,
+
+    # Pair iterations of small loops with a proven even trip count.
+    "partial_trip_unrolling": True,
+    "loop_induction_planning": True,
+
+    # Move one invariant affine offset choice into the loop preheader.
+    "invariant_affine_choices": True,
+    "regional_spill_placement": True,
+
+    # Try alternative homes for hot spills and price the linked instructions.
+    "emitted_cost_register_allocation": True,
+
+    # Use an allocated input register directly for negation and bitwise NOT.
+    "direct_unary_operands": True,
+    # -1 disables that limit. When both limits apply, use the smaller one.
+    "max_growth_bytes": -1,
+    "max_growth_percent": 10.0,
+    # Minimum estimated instructions saved per extra linked byte.
+    "min_savings_per_byte": 0.1,
+
     # Keep a call result eligible for volatile registers at its definition.
     "accurate_call_result_liveness": True,
 
@@ -42,6 +69,9 @@ OPTIMIZATIONS = {
     # Replace multiplication by two signed powers of two with shifts and an add/sub.
     "two_term_constant_multiplication": True,
 
+    # Expand short signed-digit products, including constants exposed by inlining.
+    "sparse_constant_multiplication": True,
+
     # Move computations proven invariant and safe from loop bodies to preheaders.
     "loop_invariant_hoisting": True,
 
@@ -60,6 +90,15 @@ OPTIMIZATIONS = {
 
     # Share equal induction values across all loop entry and latch edges.
     "equivalent_induction_merging": True,
+
+    # Replace bounded decrement-to-zero indices with descending address cursors.
+    "descending_pointer_recurrences": True,
+
+    # Reuse equivalent addresses and scaled indices within a block.
+    "affine_address_value_numbering": True,
+
+    # Carry the scaled form of bounded integer inductions used in addresses.
+    "scale_bounded_inductions": True,
 
     # Derive nearby scaled addresses from an already computed base cursor.
     "affine_address_base_sharing": True,
@@ -114,6 +153,9 @@ OPTIMIZATIONS = {
     # Forward indexed word loads across a join if all incoming paths agree.
     "forward_indexed_word_loads": True,
 
+    # Forward repeated word loads within a straight-line block.
+    "forward_local_word_loads": True,
+
     # Promote nonescaping scalar slots initialized once after calls are inlined.
     "post_inline_private_slot_promotion": True,
 
@@ -123,6 +165,9 @@ OPTIMIZATIONS = {
     # Merge known private-object bytes across CFG edges and revisit folded fields.
     "private_aggregate_cfg_folding": True,
 
+    # Revisit private byte and pointer facts once counted loops are expanded.
+    "post_unroll_private_memory_folding": True,
+
     # Feed a comparison directly to its sole conditional branch, removing its
     # materialized 0/1 result when safe.
     "comparison_branch_fusion": True,
@@ -130,6 +175,9 @@ OPTIMIZATIONS = {
     # Collapse (comparison == 0) / (comparison != 0) branches back to the
     # original comparison predicate.
     "comparison_zero_test_fusion": True,
+
+    # Materialize 0/1 directly when both arms only choose a boolean value.
+    "materialize_boolean_diamonds": True,
 
     # Use signed branches to test the high bit of a machine word.
     "sign_bit_branch_fusion": True,
@@ -141,6 +189,12 @@ OPTIMIZATIONS = {
 
     # Use the divisor sign-bit guard to bound both parallel shift recurrences.
     "unsigned_divisor_shift_guard": True,
+
+    # For remainder-only calls, use the divisor itself to track the shifts.
+    "unsigned_remainder_only_runtime": True,
+
+    # Peel memset up to alignment, then use full-word stores for the middle.
+    "aligned_word_memset": True,
 
     # Allow paired_divmod to cross stores proven to target distinct local
     # objects. False makes every intervening store stop the matcher.
@@ -177,6 +231,7 @@ OPTIMIZATIONS = {
 
     # Reuse the producer for a reload directly following a spill.
     "adjacent_spill_forwarding": True,
+    "repeated_spill_load_forwarding": True,
 
     # Exchange a hot spill with an interfering register web used outside loops.
     "hot_spill_exchange": True,
@@ -195,6 +250,9 @@ OPTIMIZATIONS = {
 
     # Materialize a nonzero test using integer ALU operations instead of branches.
     "branchless_nonzero_materialization": True,
+
+    # Extract the nonzero flag when input and output share a register.
+    "overlap_safe_nonzero": True,
 
     # Combine a rematerialized frame address with its constant field offset.
     "folded_frame_addresses": True,
@@ -217,6 +275,9 @@ OPTIMIZATIONS = {
     # Move a loop test to the latch when its initial outcome is known.
     "known_entry_loop_rotation": True,
 
+    # Prove entry comparisons between affine expressions of the same base.
+    "affine_loop_entry_tests": True,
+
     # Share a bottom test between entry and backedges for shift-to-zero loops.
     "shift_countdown_loop_rotation": True,
 
@@ -237,6 +298,9 @@ OPTIMIZATIONS = {
 
     # Use the zero extension already provided by unsigned narrow loads.
     "unsigned_load_zero_extension": True,
+
+    # Fold biased signed-byte and signed-halfword loads to an XOR.
+    "signed_load_bias_folding": True,
 
     # Materialize Boolean results using single-instruction constants.
     "compact_boolean_materialization": True,
@@ -308,6 +372,18 @@ OPTIMIZATIONS = {
 
     # Fully clone loops with a statically known trip count of at most 4. That
     # current fixed trip limit is not yet a configurable slider.
+    "size_aware_repeated_inlining": True,
+
+    # Let tiny straight-line leaf clones use the shared linked-size budget.
+    "growth_aware_repeated_leaf_inlining": True,
+
+    # Try inlining a hot helper called with distinct known argument values.
+    "hot_constant_argument_inlining": True,
+
+    # Trial small leaves called from loops within the shared linked-size budget.
+    "hot_predicate_inlining": True,
+    "hot_memory_leaf_inlining": True,
+    "unsigned_carry_combining": True,
     "known_trip_full_unrolling": True,
 
     # Profitability policy for known-trip unrolling: True retains the unrolled
@@ -348,6 +424,43 @@ OPTIMIZATIONS = {
 }
 
 
+_overrides = ContextVar("optimization_overrides", default={})
+
+
 def enabled(name):
-    """Return a boolean toggle or numeric slider value from the registry."""
-    return OPTIMIZATIONS[name]
+    overrides = _overrides.get()
+    return overrides[name] if name in overrides else OPTIMIZATIONS[name]
+
+
+def checked_setting(name, value):
+    if name not in OPTIMIZATIONS:
+        raise ValueError(f"unknown optimization {name!r}")
+    kind = type(OPTIMIZATIONS[name])
+    if kind is bool:
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        if type(value) is bool:
+            return value
+        raise ValueError(f"{name} requires true or false")
+    if isinstance(value, str):
+        value = kind(value)
+    if type(value) not in ((int, float) if kind is float else (int,)):
+        raise ValueError(f"{name} requires a {kind.__name__}")
+    if name in ("max_growth_bytes", "max_growth_percent") and value == -1:
+        return value
+    minimum = int(name in ("inlining_register_budget", "loop_depth_weight",
+                           "loop_fixed_point_iteration_limit"))
+    if value < minimum or (kind is float and not isfinite(value)):
+        raise ValueError(f"{name} must be finite and at least {minimum}")
+    return value
+
+
+@contextmanager
+def optimization_settings(settings):
+    """Nest overrides without changing defaults or other compilations."""
+    values = {name: checked_setting(name, value) for name, value in settings.items()}
+    token = _overrides.set({**_overrides.get(), **values})
+    try:
+        yield
+    finally:
+        _overrides.reset(token)

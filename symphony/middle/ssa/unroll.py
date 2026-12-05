@@ -13,12 +13,14 @@ UNKNOWN = object()
 def unroll_known_trip_loops(function, iteration_limit=4):
     """Fully unroll statically traced loops with at most ``iteration_limit`` trips."""
     changed = False
-    while _unroll_one(function, iteration_limit):
+    while unroll_one_loop(function, iteration_limit) is not None:
         changed = True
     return changed
 
 
-def _unroll_one(function, iteration_limit):
+def unroll_one_loop(function, iteration_limit=4, *, header=None):
+    """Expand one proven loop and return its trip count, or None."""
+    requested_header = header
     cfg = build_cfg(function)
     loops = sorted(
         find_natural_loops(build_dominator_tree(cfg)), key=lambda loop: len(loop.blocks)
@@ -38,6 +40,8 @@ def _unroll_one(function, iteration_limit):
 
     for loop in loops:
         header_label = loop.header
+        if requested_header is not None and requested_header != header_label:
+            continue
         header = cfg.by_label[header_label]
         outside = [value for value in header.predecessors if value not in loop.blocks]
         exits = {
@@ -76,7 +80,7 @@ def _unroll_one(function, iteration_limit):
             if plan is not None and _clone_loop_cfg(
                 function, cfg, loop, phis, preheader, plan, definitions
             ):
-                return True
+                return plan[0]
             continue
         traces, exit_trace, exit_source, exit_label = trace_result
 
@@ -88,7 +92,8 @@ def _unroll_one(function, iteration_limit):
             predecessor = header_label
             for label in trace:
                 for item in cfg.by_label[label].instructions:
-                    if item.op == "label" or item is cfg.by_label[label].terminator():
+                    if (item.op == "label" or item is cfg.by_label[label].terminator()
+                            or (label == header_label and item.op == "phi")):
                         continue
                     if item.op == "phi":
                         incoming = dict(item.extra).get(predecessor)
@@ -128,7 +133,8 @@ def _unroll_one(function, iteration_limit):
         predecessor = header_label
         for label in exit_trace:
             for item in cfg.by_label[label].instructions:
-                if item.op == "label" or item is cfg.by_label[label].terminator():
+                if (item.op == "label" or item is cfg.by_label[label].terminator()
+                            or (label == header_label and item.op == "phi")):
                     continue
                 if item.op == "phi":
                     incoming = dict(item.extra).get(predecessor)
@@ -193,8 +199,126 @@ def _unroll_one(function, iteration_limit):
                 items.append(Instruction(item.op, item.dst, args, item.type, extra))
             surviving.append(BasicBlock(block.label, items))
         function.blocks = surviving
-        return True
-    return False
+        return len(traces)
+    return None
+
+
+def partially_unroll_two(function, header_label):
+    """Clone a second iteration of a proven even, header-tested loop."""
+    cfg = build_cfg(function)
+    loop = next((loop for loop in find_natural_loops(build_dominator_tree(cfg))
+                 if loop.header == header_label), None)
+    if loop is None or len(loop.back_edges) != 1:
+        return None
+    header = cfg.by_label[header_label]
+    entries = [label for label in header.predecessors if label not in loop.blocks]
+    if len(entries) != 1:
+        return None
+    preheader = entries[0]
+    latch = cfg.by_label[next(iter(loop.back_edges))[0]]
+    if (latch is header or latch.terminator() is None
+            or latch.terminator().op != "jump" or latch.successors != [header_label]):
+        return None
+    if any(item.op not in ("label", "phi", "const", "copy", "cast", "unary", "binary",
+                           "branch_if", "cbranch_if") for item in header.instructions):
+        return None
+    body = [block for block in cfg.blocks if block.label in loop.blocks and block is not header]
+    if not body or sum(len(block.instructions) for block in body) > 64:
+        return None
+    if any(not block.successors or any(label not in loop.blocks for label in block.successors)
+           or (header_label in block.successors and block is not latch) for block in body):
+        return None
+
+    definitions, def_block = {}, {}
+    for block in cfg.blocks:
+        for item in block.instructions:
+            if item.dst is not None:
+                definitions[item.dst], def_block[item.dst] = item, block.label
+    phis = [item for item in header.instructions if item.op == "phi"]
+    if not phis or any(set(dict(item.extra)) != set(header.predecessors) for item in phis):
+        return None
+    plan = _fixed_trip_plan(cfg, loop, phis, preheader, definitions, def_block, 64)
+    if plan is None or plan[0] < 8 or plan[0] % 2:
+        return None
+
+    body_labels = {block.label for block in body}
+    for block in cfg.blocks:
+        if block.label in loop.blocks:
+            continue
+        for item in block.instructions:
+            operands = (v for _, v in item.extra) if item.op == "phi" else item.args
+            if any(def_block.get(value) in body_labels for value in operands):
+                return None
+
+    _clone_second_iteration(function, cfg, header, latch, body, phis, plan[1])
+    return plan[0]
+
+
+def _clone_second_iteration(function, cfg, header, latch, body, phis, body_entry):
+    prefix = header.label + ".pair"
+    originals = [header, *body]
+    while any(prefix + "." + str(i) + suffix in cfg.by_label
+              or prefix + "." + str(i) + suffix in cfg.label_blocks
+              for i in range(len(originals)) for suffix in ("", ".fallthrough")):
+        prefix += "_"
+    labels = {block.label: prefix + "." + str(i) for i, block in enumerate(originals)}
+    edge_sources = {}
+    for block in body:
+        term = block.terminator()
+        taken = (cfg.label_blocks.get(term.extra[1], term.extra[1])
+                 if term and term.op in ("branch_if", "cbranch_if") else None)
+        for succ in block.successors:
+            edge_sources[block.label, succ] = (
+                labels[block.label] + ".fallthrough" if taken is not None and taken != succ
+                else labels[block.label]
+            )
+    mapping = {phi.dst: dict(phi.extra)[latch.label] for phi in phis}
+    for block in originals:
+        for item in block.instructions:
+            if item.dst is not None and item.dst not in mapping:
+                mapping[item.dst] = function.values
+                function.values += 1
+
+    def target(label):
+        return header.label if label == header.label else labels[label]
+
+    clones = []
+    for block in originals:
+        name = labels[block.label]
+        items = [Instruction("label", extra=name)]
+        term = block.terminator()
+        for item in block.instructions:
+            if item.op == "label" or item is term or (block is header and item.op == "phi"):
+                continue
+            extra = item.extra
+            if item.op == "phi":
+                extra = tuple((edge_sources.get((pred, block.label), labels[pred]),
+                               mapping.get(value, value)) for pred, value in extra)
+            items.append(Instruction(item.op, mapping.get(item.dst, item.dst),
+                                     tuple(mapping.get(arg, arg) for arg in item.args),
+                                     item.type, extra))
+        clones.append(BasicBlock(name, items))
+        if block is header:
+            items.append(Instruction("jump", extra=target(body_entry)))
+        elif term and term.op in ("branch_if", "cbranch_if"):
+            explicit = cfg.label_blocks.get(term.extra[1], term.extra[1])
+            other = next(succ for succ in block.successors if succ != explicit)
+            items.append(Instruction(term.op, None, tuple(mapping.get(arg, arg) for arg in term.args),
+                                     term.type, (term.extra[0], target(explicit))))
+            name = edge_sources[block.label, other]
+            clones.append(BasicBlock(name, [Instruction("label", extra=name),
+                                            Instruction("jump", extra=target(other))]))
+        else:
+            items.append(Instruction("jump", extra=target(block.successors[0])))
+
+    if header.label not in cfg.label_blocks:
+        header.instructions.insert(0, Instruction("label", extra=header.label))
+    latch.terminator().extra = labels[header.label]
+    for phi in phis:
+        phi.extra = tuple((labels[latch.label], mapping.get(value, value))
+                          if pred == latch.label else (pred, value) for pred, value in phi.extra)
+    insertion = cfg.index_of(latch.label) + 1
+    function.blocks[insertion:insertion] = clones
 
 
 def _fixed_trip_plan(cfg, loop, phis, preheader, definitions, def_block, limit):
@@ -529,8 +653,7 @@ def _iteration_traces(cfg, loop, phis, preheader, definitions, def_block, limit)
                 if len(traces) > limit:
                     return None
                 trace = []
-        else:
-            trace.append(label)
+        trace.append(label)
 
         incoming_values = {}
         for item in block.instructions:
@@ -568,6 +691,8 @@ def _iteration_traces(cfg, loop, phis, preheader, definitions, def_block, limit)
                 values[item.dst] = UNKNOWN if folded is None else folded
             elif item.op == "jump":
                 next_label = cfg.label_blocks.get(item.extra, item.extra)
+                if next_label not in loop.blocks:
+                    return traces, trace, label, next_label
                 predecessor, label = label, next_label
                 transferred = True
                 break
