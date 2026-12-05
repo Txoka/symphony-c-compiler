@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache
 from itertools import chain
@@ -58,7 +58,7 @@ from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import carry_constant_products, plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.profitability import live_pressure_by_block
-from .middle.analysis.memory import MemoryLocations, summarize_effects
+from .middle.analysis.memory import DIRECT, UNKNOWN, MemoryLocations, summarize_effects
 from .middle.analysis.frequency import ExecutionFrequency, call_depth_counts
 from .middle.analysis.growth import disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment
 from .middle.analysis.cfg import build_cfg
@@ -138,18 +138,89 @@ def _run_function_stage(stage, function):
     for saved_symbols, saved_input, output, result in entries:
         if symbols == saved_symbols and before == saved_input:
             if output is not None:
-                function.values, blocks = output
-                function.blocks = [
-                    BasicBlock(label, [Instruction(*item) for item in instructions],
-                               list(successors), list(predecessors))
-                    for label, successors, predecessors, instructions in blocks
-                ]
+                _restore_function_state(function, output)
             return result
     result = stage(function)
     if len(entries) < 4 and (entries or len(cache) < 4096):
         after = _function_stage_state(function)
         cache.setdefault(key, []).append((symbols, before, None if after == before else after, result))
     return result
+
+
+def _restore_function_state(function, state):
+    function.values, blocks = state
+    function.blocks = [
+        BasicBlock(label, [Instruction(*item) for item in instructions],
+                   list(successors), list(predecessors))
+        for label, successors, predecessors, instructions in blocks
+    ]
+
+
+def _memory_dependencies(function, sizes, effects):
+    if effects is None:
+        return None
+    symbols = set()
+    callees = set()
+    for block in function.blocks:
+        for item in block.instructions:
+            if item.op == "global_addr":
+                symbols.add(item.extra)
+            elif item.op in DIRECT:
+                callees.add(item.extra)
+    # The memory forwarding pass queries writes and observable effects only.
+    dependencies = []
+    for name in sorted(callees):
+        effect = effects.get(name, UNKNOWN)
+        if effect.observable:
+            dependencies.append((name, True, None))
+        else:
+            dependencies.append((name, False, effect.writes))
+    return tuple((name, sizes.get(name)) for name in sorted(symbols)), tuple(dependencies)
+
+
+def _fork_function_variant(module, stage):
+    """Assemble a trial from optimized function checkpoints on demand."""
+    cache = _function_stage_cache.get()
+    saved = []
+    changed = False
+    for function in module.functions:
+        before = _function_stage_state(function)
+        symbols = tuple(function.params), tuple(function.locals)
+        key = _fork_function_variant, stage, function.name
+        entries = cache.get(key, ())
+        for old_symbols, old_input, after, applied in entries:
+            if old_symbols == symbols and old_input == before:
+                break
+        else:
+            variant = copy(function)
+            _restore_function_state(variant, before)
+            applied = stage(variant)
+            after = _function_stage_state(variant)
+            if len(entries) < 4 and (entries or len(cache) < 4096):
+                cache.setdefault(key, []).append((symbols, before, after, applied))
+        saved.append((function, after))
+        changed |= bool(applied)
+    if not changed:
+        return None
+
+    # Clone module metadata and globals once, after finding a viable trial.
+    # Function states already contain the result of that stage.
+    wrapper = copy(module)
+    wrapper.functions = []
+    variant = _copy_module_ir(wrapper)
+    for function, state in saved:
+        lowered = copy(function)
+        lowered.params = list(function.params)
+        lowered.locals = list(function.locals)
+        _restore_function_state(lowered, state)
+        variant.functions.append(lowered)
+    return variant
+
+
+def _incremental_final_lowering():
+    return (optimization_enabled("incremental_final_lowering")
+            and optimization_enabled("share_ir_snapshot_types")
+            and _function_stage_cache.get() is not None)
 
 
 def _optional_optimization(name, function):
@@ -928,9 +999,12 @@ class Compiler:
         inline_trial = None
         planned = None
         if optimization_enabled("loop_induction_planning"):
-            candidate = _copy_module_ir(ir)
-            if sum(_run_function_stage(_plan_function_inductions, f) for f in candidate.functions):
-                planned = candidate
+            if _incremental_final_lowering():
+                planned = _fork_function_variant(ir, _plan_function_inductions)
+            else:
+                candidate = _copy_module_ir(ir)
+                if sum(_run_function_stage(_plan_function_inductions, f) for f in candidate.functions):
+                    planned = candidate
         ir, image = _finalize_with_unrolling(ir, self.target)
         if alternative is not None:
             inline_selected_functions(alternative, names)
@@ -1266,11 +1340,16 @@ def _cleanup_specialized_module(module, *, unrolled=False):
 
 
 def _finalize_with_unrolling(module, target):
-    candidate = _copy_module_ir(module)
-    unrolled = False
-    for function in candidate.functions:
-        unrolled |= unroll_known_trip_loops(function)
-    if unrolled:
+    if _incremental_final_lowering():
+        candidate = _fork_function_variant(module, unroll_known_trip_loops)
+    else:
+        candidate = _copy_module_ir(module)
+        unrolled = False
+        for function in candidate.functions:
+            unrolled |= unroll_known_trip_loops(function)
+        if not unrolled:
+            candidate = None
+    if candidate is not None:
         _cleanup_specialized_module(candidate, unrolled=True)
         return _select_unrolled_image(module, candidate, target)
     return module, _finalize_module(module, target)
@@ -1297,11 +1376,36 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     effects = summarize_effects(module) if optimization_enabled("loop_scalar_forwarding") else None
-    for function in module.functions:
-        if effects is not None and forward_loop_scalars(function, module.globals, effects):
-            _clean_loop_form(function)
-        _run_function_stage(_finish_function_ir, function)
+    checkpoint = _function_stage_cache.get() if _incremental_final_lowering() else None
+    if checkpoint is None:
+        for function in module.functions:
+            if effects is not None and forward_loop_scalars(function, module.globals, effects):
+                _clean_loop_form(function)
+            _run_function_stage(_finish_function_ir, function)
+    else:
+        _finalize_changed_functions(module, effects, checkpoint)
     return generate(module, target)
+
+
+def _finalize_changed_functions(module, effects, checkpoint):
+    """Assemble backend-ready IR from matching optimized bodies and dirty SSA."""
+    sizes = {g.symbol.key: g.symbol.type.size for g in module.globals} if effects is not None else {}
+    for function in module.functions:
+        state = _function_stage_state(function)
+        symbols = tuple(function.params), tuple(function.locals)
+        dependencies = _memory_dependencies(function, sizes, effects)
+        key = _finalize_changed_functions, function.name, dependencies
+        entries = checkpoint.get(key, ())
+        for old_symbols, old_state, lowered in entries:
+            if old_symbols == symbols and old_state == state:
+                _restore_function_state(function, lowered)
+                break
+        else:
+            if effects is not None and forward_loop_scalars(function, module.globals, effects):
+                _clean_loop_form(function)
+            _run_function_stage(_finish_function_ir, function)
+            if len(entries) < 4 and (entries or len(checkpoint) < 4096):
+                checkpoint.setdefault(key, []).append((symbols, state, _function_stage_state(function)))
 
 
 def _finish_function_ir(function):

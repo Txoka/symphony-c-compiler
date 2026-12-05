@@ -59,6 +59,7 @@ OPTIMIZATIONS = {
     "reuse_function_fragments": True,
     "reuse_interference_graphs": True,
     "reuse_function_ir": True,
+    "incremental_final_lowering": True,
     "share_ir_snapshot_types": True,
     "link_size_bounds": True,
     "reuse_link_layout": True,

@@ -239,6 +239,13 @@ IR copies share frontend type descriptors so that nominal types keep their
 identity across trials. Use `--opt share_ir_snapshot_types=false` to restore
 independent copies of those descriptors.
 
+The final IR checkpoint can reuse a lowered function body when its input
+and the memory effects it depends on are unchanged. Loop alternatives
+reuse function results before assembling a trial module. Use
+`--opt incremental_final_lowering=false` to disable these checkpoints.
+Each resulting image still goes through global layout and the linked-byte
+growth check.
+
 The backend caches relocatable function fragments within each compilation
 (`--opt reuse_function_fragments=false` disables reuse). Every linked trial
 still resolves global addresses, calls, branches and literal tables using
