@@ -1,5 +1,7 @@
 """Language/frontend-independent pipeline orchestration and public C shortcut."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -7,6 +9,7 @@ from itertools import chain
 from .frontends.c import CFrontend
 from .frontends.protocol import SourceFrontend
 from .middle.lowering import lower_intrinsics
+from .middle.ir import BasicBlock, Instruction
 from .middle.ssa import (
     construct,
     destruct,
@@ -77,6 +80,55 @@ from .targets.symphony.assembler import ConditionalBranchRangeError, reuse_link_
 from .targets.symphony.config import ImageCapacityError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
 from .middle.ssa.optimizations import enabled as optimization_enabled
+
+
+_function_stage_cache = ContextVar("function_stage_cache", default=None)
+
+
+@contextmanager
+def _reuse_function_stages():
+    token = _function_stage_cache.set({} if optimization_enabled("reuse_function_ir") else None)
+    try:
+        yield
+    finally:
+        _function_stage_cache.reset(token)
+
+
+def _function_stage_state(function):
+    # The stages below only mutate blocks, their instructions and value
+    # numbers. Instruction operands, types and symbol metadata are read-only.
+    return function.values, tuple(
+        (block.label, tuple(block.successors), tuple(block.predecessors),
+         tuple((item.op, item.dst, item.args, item.type, item.extra)
+               for item in block.instructions))
+        for block in function.blocks
+    )
+
+
+def _run_function_stage(stage, function):
+    """Reuse function-local work. Module-dependent passes run outside this cache."""
+    cache = _function_stage_cache.get()
+    if cache is None:
+        return stage(function)
+    key = stage, function.name
+    entries = cache.get(key, ())
+    before = _function_stage_state(function)
+    symbols = tuple(function.params), tuple(function.locals)
+    for saved_symbols, saved_input, output, result in entries:
+        if symbols == saved_symbols and before == saved_input:
+            if output is not None:
+                function.values, blocks = output
+                function.blocks = [
+                    BasicBlock(label, [Instruction(*item) for item in instructions],
+                               list(successors), list(predecessors))
+                    for label, successors, predecessors, instructions in blocks
+                ]
+            return result
+    result = stage(function)
+    if len(entries) < 4 and (entries or len(cache) < 4096):
+        after = _function_stage_state(function)
+        cache.setdefault(key, []).append((symbols, before, None if after == before else after, result))
+    return result
 
 
 def _optional_optimization(name, function):
@@ -243,7 +295,8 @@ class Compiler:
             return self.finish(self.frontend.lower_project(sources))
 
     def finish(self, frontend) -> Compilation:
-        with optimization_settings(self.optimizations), reuse_function_fragments(), reuse_link_layouts():
+        with (optimization_settings(self.optimizations), reuse_function_fragments(),
+              reuse_link_layouts(), _reuse_function_stages()):
             result = self._optimize(frontend)
             if (optimization_enabled("short_address_function_layout") and not self.target.pic
                     and self.target.load_address < 0x10000
@@ -720,15 +773,7 @@ class Compiler:
 
     def _lower_after_inlining(self, frontend, ir):
         for function in ir.functions:
-            verify(function)
-            identify_direct_calls(function)
-            verify(function)
-            promote_readonly_parameters(function)
-            verify(function)
-            eliminate_tail_calls(function)
-            verify(function)
-            lower_self_tail_calls_to_loops(function)
-            verify(function)
+            _run_function_stage(_prepare_post_inline_function, function)
         while fold_immutable_global_loads(ir):
             for function in ir.functions:
                 sparse_conditional_constant_propagation(function)
@@ -738,14 +783,7 @@ class Compiler:
                 simplify_control_flow(function)
                 verify(function)
         for function in ir.functions:
-            sparse_conditional_constant_propagation(function)
-            verify(function)
-            identify_direct_calls(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
+            _run_function_stage(_clean_post_inline_function, function)
         if optimization_enabled("post_inline_constant_call_evaluation"):
             while evaluate_constant_calls(
                 ir,
@@ -810,76 +848,8 @@ class Compiler:
                     verify(function)
 
     def _finish_after_memory(self, frontend, ir):
-        if optimization_enabled("narrow_store_truncation"):
-            for function in ir.functions:
-                if simplify_narrow_store_operands(function):
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("post_inline_private_slot_promotion"):
-            for function in ir.functions:
-                if promote_single_store_locals(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("private_aggregate_field_folding"):
-            for function in ir.functions:
-                across_edges = optimization_enabled("private_aggregate_cfg_folding")
-                while fold_private_aggregate_fields(function, across_edges=across_edges):
-                    sparse_conditional_constant_propagation(function)
-                    remove_dead_values(function)
-                    simplify_control_flow(function)
-                    verify(function)
-                    if not across_edges:
-                        break
-        if optimization_enabled("local_zero_fill_idioms"):
-            for function in ir.functions:
-                if recognize_local_zero_fills(function):
-                    remove_dead_values(function)
-                    simplify_control_flow(function)
-                    verify(function)
-        if optimization_enabled("descending_pointer_recurrences"):
-            for function in ir.functions:
-                while convert_descending_index_loops(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("equivalent_induction_merging"):
-            for function in ir.functions:
-                if merge_equal_inductions(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("shared_scaled_address_recurrences"):
-            for function in ir.functions:
-                if reduce_scaled_induction_strength(function):
-                    convert_pointer_limit_loops(function)
-                    sparse_conditional_constant_propagation(function)
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    simplify_control_flow(function)
-                    verify(function)
-        if optimization_enabled("affine_address_base_sharing"):
-            for function in ir.functions:
-                if share_affine_address_bases(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("scale_bounded_inductions"):
-            for function in ir.functions:
-                while scale_bounded_inductions(function):
-                    propagate_global_copies(function)
-                    remove_dead_values(function)
-                    verify(function)
-        if optimization_enabled("affine_address_value_numbering"):
-            for function in ir.functions:
-                if share_affine_address_expressions(
-                    function, register_budget=optimization_enabled("loop_register_budget"),
-                ):
-                    verify(function)
-        if optimization_enabled("sparse_constant_multiplication"):
-            for function in ir.functions:
-                if expand_sparse_constant_products(function):
-                    _clean_loop_form(function)
+        for function in ir.functions:
+            _run_function_stage(_optimize_late_scalars, function)
         remove_unreachable_symbols(ir)
 
         normalized = None
@@ -904,7 +874,7 @@ class Compiler:
         planned = None
         if optimization_enabled("loop_induction_planning"):
             candidate = deepcopy(ir)
-            if sum(plan_inductions(function, _clean_loop_form) for function in candidate.functions):
+            if sum(_run_function_stage(_plan_function_inductions, f) for f in candidate.functions):
                 planned = candidate
         ir, image = _finalize_with_unrolling(ir, self.target)
         if alternative is not None:
@@ -949,6 +919,95 @@ def compile_sources(sources, target=None, include_dirs=(), defines=(), *, optimi
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
     return Compiler(frontend, target, optimizations=optimizations).compile_project(sources)
+
+
+def _prepare_post_inline_function(function):
+    verify(function)
+    identify_direct_calls(function)
+    verify(function)
+    promote_readonly_parameters(function)
+    verify(function)
+    eliminate_tail_calls(function)
+    verify(function)
+    lower_self_tail_calls_to_loops(function)
+    verify(function)
+
+
+def _clean_post_inline_function(function):
+    sparse_conditional_constant_propagation(function)
+    verify(function)
+    identify_direct_calls(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+
+
+def _optimize_late_scalars(function):
+    if optimization_enabled("narrow_store_truncation"):
+        if simplify_narrow_store_operands(function):
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("post_inline_private_slot_promotion"):
+        if promote_single_store_locals(function):
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("private_aggregate_field_folding"):
+        across_edges = optimization_enabled("private_aggregate_cfg_folding")
+        while fold_private_aggregate_fields(function, across_edges=across_edges):
+            sparse_conditional_constant_propagation(function)
+            remove_dead_values(function)
+            simplify_control_flow(function)
+            verify(function)
+            if not across_edges:
+                break
+    if optimization_enabled("local_zero_fill_idioms"):
+        if recognize_local_zero_fills(function):
+            remove_dead_values(function)
+            simplify_control_flow(function)
+            verify(function)
+    if optimization_enabled("descending_pointer_recurrences"):
+        while convert_descending_index_loops(function):
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("equivalent_induction_merging"):
+        if merge_equal_inductions(function):
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("shared_scaled_address_recurrences"):
+        if reduce_scaled_induction_strength(function):
+            convert_pointer_limit_loops(function)
+            sparse_conditional_constant_propagation(function)
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            simplify_control_flow(function)
+            verify(function)
+    if optimization_enabled("affine_address_base_sharing"):
+        if share_affine_address_bases(function):
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("scale_bounded_inductions"):
+        while scale_bounded_inductions(function):
+            propagate_global_copies(function)
+            remove_dead_values(function)
+            verify(function)
+    if optimization_enabled("affine_address_value_numbering"):
+        if share_affine_address_expressions(
+            function, register_budget=optimization_enabled("loop_register_budget"),
+        ):
+            verify(function)
+    if optimization_enabled("sparse_constant_multiplication"):
+        if expand_sparse_constant_products(function):
+            _clean_loop_form(function)
+
+
+def _plan_function_inductions(function):
+    return plan_inductions(function, _clean_loop_form)
 
 
 def _clean_loop_form(function):
@@ -1186,27 +1245,31 @@ def _finalize_module(module, target):
     for function in module.functions:
         if effects is not None and forward_loop_scalars(function, module.globals, effects):
             _clean_loop_form(function)
-        if optimization_enabled("invariant_affine_choices"):
-            if hoist_invariant_affine_choices(function):
-                _clean_loop_form(function)
-        if optimization_enabled("unsigned_carry_combining"):
-            combine_unsigned_carries(function)
-        if optimization_enabled("thread_predicate_edges"):
-            while thread_predicate_edges(function):
-                _clean_loop_form(function)
-        if optimization_enabled("conditional_load_sinking") and sink_conditional_loads(function):
-            verify(function)
-        if optimization_enabled("materialize_boolean_diamonds"):
-            if materialize_boolean_diamonds(function):
-                propagate_global_copies(function)
-                verify(function)
-        if optimization_enabled("signed_load_bias_folding") and optimization_enabled("unsigned_load_zero_extension"):
-            fold_signed_load_bias(function)
-        if optimization_enabled("sign_bit_branch_fusion"):
-            fuse_sign_bit_branches(function)
-        remove_dead_values(function)
-        verify(function)
-        simplify_control_flow(function)
-        verify(function)
-        destruct(function)
+        _run_function_stage(_finish_function_ir, function)
     return generate(module, target)
+
+
+def _finish_function_ir(function):
+    if optimization_enabled("invariant_affine_choices"):
+        if hoist_invariant_affine_choices(function):
+            _clean_loop_form(function)
+    if optimization_enabled("unsigned_carry_combining"):
+        combine_unsigned_carries(function)
+    if optimization_enabled("thread_predicate_edges"):
+        while thread_predicate_edges(function):
+            _clean_loop_form(function)
+    if optimization_enabled("conditional_load_sinking") and sink_conditional_loads(function):
+        verify(function)
+    if optimization_enabled("materialize_boolean_diamonds"):
+        if materialize_boolean_diamonds(function):
+            propagate_global_copies(function)
+            verify(function)
+    if optimization_enabled("signed_load_bias_folding") and optimization_enabled("unsigned_load_zero_extension"):
+        fold_signed_load_bias(function)
+    if optimization_enabled("sign_bit_branch_fusion"):
+        fuse_sign_bit_branches(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+    destruct(function)

@@ -66,3 +66,24 @@ class FunctionFragmentTests(unittest.TestCase):
         self.assertEqual(bytes(second.code), near_bytes)
         self.assertEqual(second.labels["data"], 32)
         self.assertGreater(len(far.code), len(second.code))
+
+    def test_function_ir_cache_reuses_only_matching_inputs(self):
+        from symphony.compiler import _reuse_function_stages, _run_function_stage
+        from symphony.middle.ir import BasicBlock, FunctionIR, Instruction
+
+        calls = []
+
+        def fold(function):
+            calls.append(function.name)
+            function.blocks[0].instructions[0].extra *= 2
+
+        def run(value):
+            function = FunctionIR("f", [], [], [BasicBlock("entry", [Instruction("const", 0, extra=value)])])
+            _run_function_stage(fold, function)
+            return function.blocks[0].instructions[0]
+
+        with _reuse_function_stages():
+            run(2).extra = 99
+            self.assertEqual(run(2).extra, 4)
+            self.assertEqual(run(3).extra, 6)
+        self.assertEqual(calls, ["f", "f"])

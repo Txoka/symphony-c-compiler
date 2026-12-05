@@ -231,6 +231,11 @@ fast paths cannot select a portfolio, the single-family search allows one
 additional linked probe. Use `growth_order=unroll-first` or
 `growth_order=inline-first` with `--opt` to compare fixed priorities.
 
+The compiler reuses function-local IR stages across growth trials when a
+function's input IR matches. Module-wide passes still recompute reachability
+and call effects, and every candidate uses the exact linked size for the
+growth limit. Use `--opt reuse_function_ir=false` to disable IR reuse.
+
 The backend caches relocatable function fragments within each compilation
 (`--opt reuse_function_fragments=false` disables reuse). Every linked trial
 still resolves global addresses, calls, branches and literal tables using

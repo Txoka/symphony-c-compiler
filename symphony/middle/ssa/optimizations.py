@@ -57,6 +57,7 @@ OPTIMIZATIONS = {
     "growth_frequency_model": "call-depth",
     "growth_batch_trials": True,
     "reuse_function_fragments": True,
+    "reuse_function_ir": True,
     "link_size_bounds": True,
     "reuse_link_layout": True,
     "growth_local_pricing": True,
