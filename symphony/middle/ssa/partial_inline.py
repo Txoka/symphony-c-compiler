@@ -5,7 +5,7 @@ from dataclasses import replace
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..ir import FunctionIR, Instruction, VOID
-from .inline import _call_sites, _reaches, inline_selected_functions
+from .inline import InlineSites, inline_call_sites, _call_sites, _reaches, inline_selected_functions
 from .optimizations import enabled
 
 
@@ -73,7 +73,8 @@ def guard_inline_candidates(module):
 
 
 def inline_growth_choices(module, names):
-    candidates = set(names)
+    inline_call_sites(module, [plan for plan in names if isinstance(plan, InlineSites)])
+    candidates = {name for name in names if isinstance(name, str)}
     if not any(name.startswith("@guard.") for name in candidates):
         return inline_selected_functions(module, candidates)
     sites, _ = _call_sites(module)

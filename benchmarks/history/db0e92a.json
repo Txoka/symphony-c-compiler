@@ -1,0 +1,1094 @@
+{
+  "compiler_configurations": [
+    {
+      "compiler": "scc",
+      "id": "scc",
+      "optimization_toggles": {},
+      "target": {
+        "asm_data_bits": 64,
+        "bss_mode": "assume-zeroed",
+        "isa": "symphony",
+        "load_address": 0,
+        "lowering": "bin",
+        "memory_safety": false,
+        "persistent_size": 0,
+        "pic": false,
+        "ram_size": 16777216
+      }
+    },
+    {
+      "bss_accounting": "loadable-text-and-data-only",
+      "compiler": "gcc",
+      "example_printf_abi": "fixed-arity-0-3",
+      "id": "gcc-o0",
+      "optimization_level": "-O0",
+      "target": {
+        "asm_data_bits": 64,
+        "bss_mode": "assume-zeroed",
+        "isa": "symphony",
+        "load_address": 0,
+        "lowering": "bin",
+        "memory_safety": false,
+        "persistent_size": 0,
+        "pic": false,
+        "ram_size": 16777216
+      }
+    },
+    {
+      "bss_accounting": "loadable-text-and-data-only",
+      "compiler": "gcc",
+      "example_printf_abi": "fixed-arity-0-3",
+      "id": "gcc-os",
+      "optimization_level": "-Os",
+      "target": {
+        "asm_data_bits": 64,
+        "bss_mode": "assume-zeroed",
+        "isa": "symphony",
+        "load_address": 0,
+        "lowering": "bin",
+        "memory_safety": false,
+        "persistent_size": 0,
+        "pic": false,
+        "ram_size": 16777216
+      }
+    },
+    {
+      "bss_accounting": "loadable-text-and-data-only",
+      "compiler": "gcc",
+      "example_printf_abi": "fixed-arity-0-3",
+      "id": "gcc-o2",
+      "optimization_level": "-O2",
+      "target": {
+        "asm_data_bits": 64,
+        "bss_mode": "assume-zeroed",
+        "isa": "symphony",
+        "load_address": 0,
+        "lowering": "bin",
+        "memory_safety": false,
+        "persistent_size": 0,
+        "pic": false,
+        "ram_size": 16777216
+      }
+    }
+  ],
+  "emulator": {
+    "available": true,
+    "build_sha256": "75d3c33b68893189cd58fef6237ae8a40d3f213aa4502a1d418d425bfef14d27",
+    "implementation": "symphony.emulator.native"
+  },
+  "examples": [
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 8,
+          "instructions": 1,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 28,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5748,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 28,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8916,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 28,
+          "status": "ok"
+        }
+      ],
+      "name": "anonymous_aggregate_members.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 8,
+          "instructions": 1,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 6172,
+          "instructions": 252,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 9084,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1,
+          "status": "ok"
+        }
+      ],
+      "name": "arena_allocator.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 3828,
+          "instructions": 179292423,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "3f95dcef8977d38877ff6a84bcc51a2958f6c32b893149d6e1d82b1eaaf6511e"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 9806,
+          "instructions": 259279027,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "3f95dcef8977d38877ff6a84bcc51a2958f6c32b893149d6e1d82b1eaaf6511e"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 14234,
+          "instructions": 185734730,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "3f95dcef8977d38877ff6a84bcc51a2958f6c32b893149d6e1d82b1eaaf6511e"
+        }
+      ],
+      "name": "bigprime.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        1
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 12,
+          "instructions": 2,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 4,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5656,
+          "instructions": 101,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 4,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8824,
+          "instructions": 101,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 4,
+          "status": "ok"
+        }
+      ],
+      "name": "branch_merge.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 684,
+          "instructions": 904,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 41,
+          "status": "ok",
+          "text_screen_sha256": "a9842124f88471e004a569b9bef1ef2070608de30188cb782222cd1278c94e07"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5736,
+          "instructions": 3261,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 41,
+          "status": "ok",
+          "text_screen_sha256": "a9842124f88471e004a569b9bef1ef2070608de30188cb782222cd1278c94e07"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8904,
+          "instructions": 2934,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 41,
+          "status": "ok",
+          "text_screen_sha256": "a9842124f88471e004a569b9bef1ef2070608de30188cb782222cd1278c94e07"
+        }
+      ],
+      "name": "c_aggregate_compat.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        123456789
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 60,
+          "instructions": 213,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 779175794,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5672,
+          "instructions": 331,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 779175794,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8840,
+          "instructions": 331,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 779175794,
+          "status": "ok"
+        }
+      ],
+      "name": "common_subexpression.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        7,
+        3
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 36,
+          "instructions": 6,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 3,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5732,
+          "instructions": 125,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 3,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8900,
+          "instructions": 125,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 3,
+          "status": "ok"
+        }
+      ],
+      "name": "comparison_zero_test.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 8,
+          "instructions": 1,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5644,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8812,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        }
+      ],
+      "name": "constant_folding.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 275,
+          "instructions": 292,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 146,
+          "status": "ok",
+          "text_screen_sha256": "ca3e73cdb240b9a36e5b2735ad2a26c6d957ed277ecf05be80f3bb5942ff1300"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5939,
+          "instructions": 1971,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 146,
+          "status": "ok",
+          "text_screen_sha256": "ca3e73cdb240b9a36e5b2735ad2a26c6d957ed277ecf05be80f3bb5942ff1300"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 9095,
+          "instructions": 1602,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 146,
+          "status": "ok",
+          "text_screen_sha256": "ca3e73cdb240b9a36e5b2735ad2a26c6d957ed277ecf05be80f3bb5942ff1300"
+        }
+      ],
+      "name": "demo.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        123456789
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 96,
+          "instructions": 354,
+          "observable_output_sha256": "afd8380f8749c3afa8a23700105c7ac7148aee50d477917a895d88355e80548e",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5764,
+          "instructions": 983,
+          "observable_output_sha256": "afd8380f8749c3afa8a23700105c7ac7148aee50d477917a895d88355e80548e",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8932,
+          "instructions": 983,
+          "observable_output_sha256": "afd8380f8749c3afa8a23700105c7ac7148aee50d477917a895d88355e80548e",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "divmod_pair.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        8,
+        4,
+        -2,
+        4,
+        9,
+        0,
+        -2,
+        7,
+        1
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 3600,
+          "instructions": 3937,
+          "observable_output_sha256": "974f4725378a6cbe59699685f21d116fa27a8d61f1f04437d5eed5dda4de7f0e",
+          "return_value": 6,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 8940,
+          "instructions": 5436,
+          "observable_output_sha256": "974f4725378a6cbe59699685f21d116fa27a8d61f1f04437d5eed5dda4de7f0e",
+          "return_value": 6,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 12368,
+          "instructions": 4330,
+          "observable_output_sha256": "974f4725378a6cbe59699685f21d116fa27a8d61f1f04437d5eed5dda4de7f0e",
+          "return_value": 6,
+          "status": "ok"
+        }
+      ],
+      "name": "dynamic_sensor_report.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        15,
+        3,
+        9,
+        0,
+        14,
+        2,
+        8,
+        1,
+        13,
+        4,
+        12,
+        5,
+        11,
+        6,
+        10,
+        7
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 224,
+          "instructions": 1187,
+          "observable_output_sha256": "59d67963f3f53fd016156b50d83b8c83d4068f6e2f08bc9c87f0b49c20cf31f0",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5908,
+          "instructions": 1500,
+          "observable_output_sha256": "59d67963f3f53fd016156b50d83b8c83d4068f6e2f08bc9c87f0b49c20cf31f0",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 9112,
+          "instructions": 1462,
+          "observable_output_sha256": "59d67963f3f53fd016156b50d83b8c83d4068f6e2f08bc9c87f0b49c20cf31f0",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "insertion_sort.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 8,
+          "instructions": 1,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5672,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8840,
+          "instructions": 91,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 1466,
+          "status": "ok"
+        }
+      ],
+      "name": "interprocedural_constant_folding.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 1136,
+          "instructions": 4625759739,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 6988,
+          "instructions": 5275870589,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 10228,
+          "instructions": 5271415991,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "julia.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 60,
+          "instructions": 3462,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 316,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5800,
+          "instructions": 5328,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 316,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 8920,
+          "instructions": 3551,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 316,
+          "status": "ok"
+        }
+      ],
+      "name": "loop_helper_inlining.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 1392,
+          "instructions": 1323166174,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 7332,
+          "instructions": 1536322215,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 10612,
+          "instructions": 1519246633,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "mandelbrot.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 1754,
+          "instructions": 962947577,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "a73dcf78a3973a5785cedfcd5ca8694aa74794c668ab2679ad2fcf2ae13123e6"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 8048,
+          "instructions": 1054528544,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "a73dcf78a3973a5785cedfcd5ca8694aa74794c668ab2679ad2fcf2ae13123e6"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 11816,
+          "instructions": 1050620051,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "a73dcf78a3973a5785cedfcd5ca8694aa74794c668ab2679ad2fcf2ae13123e6"
+        }
+      ],
+      "name": "pi.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 692,
+          "instructions": 638190,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "5654ec0fdb5313dab8e34a72be982e2edab0c2e11965ec4b38a7e60363ac098e"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 5924,
+          "instructions": 1560463,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "5654ec0fdb5313dab8e34a72be982e2edab0c2e11965ec4b38a7e60363ac098e"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 9152,
+          "instructions": 1465098,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok",
+          "text_screen_sha256": "5654ec0fdb5313dab8e34a72be982e2edab0c2e11965ec4b38a7e60363ac098e"
+        }
+      ],
+      "name": "primes.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 4508,
+          "instructions": 62895286,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 11096,
+          "instructions": 90924163,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 15192,
+          "instructions": 91115755,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "quicksort.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 2172,
+          "instructions": 348906,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 8624,
+          "instructions": 453004,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 12472,
+          "instructions": 431654,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "quicksort_16.c"
+    },
+    {
+      "continuous": false,
+      "inputs": [
+        2,
+        0,
+        2,
+        1
+      ],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "image_bytes": 228,
+          "instructions": 203,
+          "observable_output_sha256": "41ac28fdc7e17538a7a0617b572fc00578608e5e533d9819502bfaa497e4e0a5",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "image_bytes": 6212,
+          "instructions": 888,
+          "observable_output_sha256": "41ac28fdc7e17538a7a0617b572fc00578608e5e533d9819502bfaa497e4e0a5",
+          "return_value": 0,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "image_bytes": 12848,
+          "instructions": 579,
+          "observable_output_sha256": "41ac28fdc7e17538a7a0617b572fc00578608e5e533d9819502bfaa497e4e0a5",
+          "return_value": 0,
+          "status": "ok"
+        }
+      ],
+      "name": "towers_of_hanoi.c"
+    },
+    {
+      "continuous": true,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 38333992
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 2392,
+          "instructions": 38333992,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 43129611
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 7488,
+          "instructions": 43129611,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 71313551
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 10928,
+          "instructions": 71313551,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        }
+      ],
+      "name": "unbounded/game_of_life.c"
+    },
+    {
+      "continuous": true,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 16787768
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 4736,
+          "instructions": 16787768,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 21400349
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 11002,
+          "instructions": 21400349,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 16828400
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 15402,
+          "instructions": 16828400,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        }
+      ],
+      "name": "unbounded/hypercube.c"
+    },
+    {
+      "continuous": true,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 44580
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 2176,
+          "instructions": 44580,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 73500
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 8508,
+          "instructions": 73500,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 57180
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 12544,
+          "instructions": 57180,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        }
+      ],
+      "name": "unbounded/pong.c"
+    },
+    {
+      "continuous": true,
+      "inputs": [],
+      "measurements": [
+        {
+          "configuration": "scc",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 33133560
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 2740,
+          "instructions": 33133560,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-os",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 46767872
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 9012,
+          "instructions": 46767872,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        },
+        {
+          "configuration": "gcc-o2",
+          "frame_measurement": {
+            "first_measured_frame": 4,
+            "instructions_per_frame": {
+              "denominator": 60,
+              "numerator": 35782232
+            },
+            "last_measured_frame": 63,
+            "sample_frames": 60,
+            "warmup_frames": 3
+          },
+          "image_bytes": 12372,
+          "instructions": 35782232,
+          "observable_output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "return_value": null,
+          "status": "ok"
+        }
+      ],
+      "name": "unbounded/sphere.c"
+    }
+  ],
+  "gcc": {
+    "cc1_sha256": "fdf12a65a7c037f2746b7076280df985ab01ff51166b429f0fd4fcf5b2c16bf3",
+    "commit": "73a9045ebc6ec7f063a34f51de4e59a7527fa307",
+    "libgcc_sha256": "982f4646a6ad4a1d10936e6b0d0211434a89d9da90259c88babc9c5406c9a9b0",
+    "source_diff_sha256": "bf885ee20cda18ba371c949f5bb93e2ae3cc530e6ce86b0e3302776f9f2f48cd",
+    "source_dirty": true,
+    "toolchain_identity_sha256": "b791c4c7d59e7a288a75df8512f46eee0f4b5efef18b61e16f63a94f24f1f7df",
+    "version": "xgcc (GCC) 14.4.1 20260923",
+    "xgcc_sha256": "996925ddaf5b37f75624d0d1afb215e514de06c80e2480bc81364f135a9df715"
+  },
+  "repository": {
+    "commit": "db0e92a4c09e919ac7a4a21a918b88c804f844de",
+    "dirty": false
+  },
+  "schema_version": 1,
+  "selfhost": {
+    "measurements": [
+      {
+        "compiler_bytes": 100916,
+        "configuration": "scc",
+        "instructions": 128127339,
+        "output_bytes": 496591,
+        "output_sha256": "1fe46509aa37454f739078008404fbdd7066118a924b6eb1351deb682b9219dd",
+        "status": "ok",
+        "target": {
+          "asm_data_bits": 64,
+          "bss_mode": "assume-zeroed",
+          "isa": "symphony-ext",
+          "load_address": 0,
+          "lowering": "bin",
+          "memory_safety": false,
+          "persistent_size": 0,
+          "pic": false,
+          "ram_size": 16777216
+        }
+      },
+      {
+        "compiler_bytes": 203553,
+        "configuration": "gcc-o0",
+        "instructions": 461422981,
+        "output_bytes": 496591,
+        "output_sha256": "1fe46509aa37454f739078008404fbdd7066118a924b6eb1351deb682b9219dd",
+        "status": "ok"
+      },
+      {
+        "compiler_bytes": 106647,
+        "configuration": "gcc-os",
+        "instructions": 203225375,
+        "output_bytes": 496591,
+        "output_sha256": "1fe46509aa37454f739078008404fbdd7066118a924b6eb1351deb682b9219dd",
+        "status": "ok"
+      },
+      {
+        "compiler_bytes": 158119,
+        "configuration": "gcc-o2",
+        "instructions": 129064240,
+        "output_bytes": 496591,
+        "output_sha256": "1fe46509aa37454f739078008404fbdd7066118a924b6eb1351deb682b9219dd",
+        "status": "ok"
+      }
+    ]
+  }
+}
