@@ -72,6 +72,7 @@ from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
 from .targets.symphony.function_layout import order_functions
 from .targets.symphony import generate, Target
+from .targets.symphony.backend import reuse_function_fragments
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.config import ImageCapacityError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
@@ -242,7 +243,7 @@ class Compiler:
             return self.finish(self.frontend.lower_project(sources))
 
     def finish(self, frontend) -> Compilation:
-        with optimization_settings(self.optimizations):
+        with optimization_settings(self.optimizations), reuse_function_fragments():
             result = self._optimize(frontend)
             if (optimization_enabled("short_address_function_layout") and not self.target.pic
                     and self.target.load_address < 0x10000

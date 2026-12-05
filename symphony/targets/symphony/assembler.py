@@ -357,6 +357,17 @@ class Assembler:
             removed.add(jump.offset)
         return removed
 
+    def text_size_bounds(self):
+        """Conservative interval before relaxation, including any fixed prefix."""
+        # Relaxation can remove branches and replace symbolic operands, but
+        # keeps plain instructions and an existing literal-table header.
+        minimum = len(self.code) - sum(
+            fixup.size if fixup.kind == "branch" else max(0, fixup.size - 4)
+            for fixup in self.fixups
+        )
+        # finish accepts a new low pool only when it reduces total text.
+        return minimum, len(self.code)
+
     def finish(self, data_symbols=None):
         """Resolve code and static addresses together with the final text size."""
         load_address = 0 if self.target.pic else self.target.load_address

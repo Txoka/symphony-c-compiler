@@ -231,6 +231,13 @@ fast paths cannot select a portfolio, the single-family search allows one
 additional linked probe. Use `growth_order=unroll-first` or
 `growth_order=inline-first` with `--opt` to compare fixed priorities.
 
+The backend caches relocatable function fragments within each compilation
+(`--opt reuse_function_fragments=false` disables reuse). Every linked trial
+still resolves global addresses, calls, branches and literal tables using
+its own layout. `--opt link_size_bounds=false` disables early rejection of
+literal layouts whose minimum possible size exceeds the current baseline
+or target capacity.
+
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
 remove a private helper. `--opt forwarding_inline_trial_limit=3` controls how

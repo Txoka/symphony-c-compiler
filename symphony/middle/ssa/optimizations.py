@@ -56,6 +56,8 @@ OPTIMIZATIONS = {
     # Common call-site and loop-entry weights, including exhaustive search.
     "growth_frequency_model": "call-depth",
     "growth_batch_trials": True,
+    "reuse_function_fragments": True,
+    "link_size_bounds": True,
     "growth_local_pricing": True,
     # Evaluate the estimated savings per byte of a portfolio as a group.
     "growth_group_tradeoff": True,
