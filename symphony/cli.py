@@ -1,4 +1,4 @@
-"""Command-line interface; writes a raw image and optional IR/symbol map."""
+"""Command-line interface; writes machine code or assembly and optional IR/symbol map."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from .compiler import compile_sources
 from .targets.symphony import Target
+from .targets.symphony.config import PRESETS
 from .middle.model import CompileError
 from .emulator import Machine, native_available, native_run, signed
 
@@ -18,10 +19,14 @@ def number(s):
 def main(argv=None, *, default_target="symphony", prog="scc"):
     p = argparse.ArgumentParser(
         prog=prog,
-        description="Compile a C subset to a Symphony or Dynphony raw binary",
+        description="Compile a C subset to a Symphony or Dynphony machine code or assembly",
     )
     p.add_argument("source", type=Path, nargs="+", help="one or more C source files")
-    p.add_argument("-o", "--output", type=Path, default=Path("a.bin"))
+    p.add_argument("-o", "--output", type=Path, help="output path (default: a.bin or a.asm)")
+    p.add_argument(
+        "--preset", choices=PRESETS, default="normal",
+        help="normal binary, strict ISA binary, or strict assembly with zeroed BSS",
+    )
     p.add_argument(
         "-I", dest="include_dirs", action="append", type=Path, default=[],
         help="add a header search directory",
@@ -34,7 +39,6 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
     p.add_argument(
         "--bss",
         choices=("auto", "never", "assume-zeroed"),
-        default="auto",
         help="place zero static storage in BSS automatically, never, or assume RAM is zeroed",
     )
     p.add_argument(
@@ -85,7 +89,9 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             pic=args.pic,
             bss_mode=args.bss,
             isa=args.target,
+            preset=args.preset,
         )
+        target.validate()
         sources = [(str(path), path.read_text()) for path in args.source]
         result = compile_sources(
             sources,
@@ -101,12 +107,20 @@ def main(argv=None, *, default_target="symphony", prog="scc"):
             raise CompileError(
                 "--run-address may differ from --load-address only with --pic"
             )
-        args.output.write_bytes(result.image.binary)
+        assembly = result.image.assembly
+        if assembly is not None:
+            output = args.output or Path("a.asm")
+            output.write_text(assembly, encoding="utf-8")
+            message = f"Wrote assembly to {output}"
+        else:
+            output = args.output or Path("a.bin")
+            output.write_bytes(result.image.binary)
+            message = f"Wrote {len(result.image.binary)} bytes to {output}"
         if args.emit_ir:
             args.emit_ir.write_text(result.ir.dump())
         if args.map:
             args.map.write_text(json.dumps(result.image.metadata(), indent=2) + "\n")
-        print(f"Wrote {len(result.image.binary)} bytes to {args.output}")
+        print(message)
         if args.run:
             address = (
                 args.run_address if args.run_address is not None else args.load_address

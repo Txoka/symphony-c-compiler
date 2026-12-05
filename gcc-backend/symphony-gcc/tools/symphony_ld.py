@@ -335,6 +335,7 @@ class Linker:
 def main(argv):
     out_path = None
     entry = None
+    load_address = 0
     inputs = []
     archives = []
     i = 0
@@ -348,13 +349,17 @@ def main(argv):
             entry = argv[i + 1]
             i += 2
             continue
+        if a == "--load-address":
+            load_address = int(argv[i + 1], 0)
+            i += 2
+            continue
         if a.endswith(".a"):
             archives.append(a)
         else:
             inputs.append(a)
         i += 1
 
-    linker = Linker()
+    linker = Linker(load_address)
     for p in inputs:
         linker.add_object(ObjectFile.load(p))
     for p in archives:

@@ -1,0 +1,122 @@
+"""Regression tests for the strict machine-code and assembly presets."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from symphony.compiler import compile_source
+from symphony.emulator import Machine
+from symphony.middle.model import CompileError
+from symphony.targets.symphony import Target
+from symphony.targets.symphony.assembler import Assembler
+from symphony.targets.symphony.strict import decode_text
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "gcc-backend/symphony-gcc/tools"
+BRANCH = """
+unsigned int input(void);
+void output(unsigned int x);
+int main(void) {
+    unsigned x = input();
+    if (x == 7) output(11); else output(22);
+    return x;
+}
+"""
+
+
+class PresetTests(unittest.TestCase):
+    def test_strict_controls_at_fixed_addresses(self):
+        for isa in ("symphony", "dynphony"):
+            with self.subTest(isa=isa):
+                result = compile_source(BRANCH, target=Target(isa=isa, preset="strict"))
+                normal = compile_source(BRANCH, target=Target(isa=isa, preset="normal"))
+                self.assertEqual(result.image.binary, normal.image.binary)
+                for value, expected in ((7, 11), (8, 22)):
+                    machine = Machine(result.image.binary, inputs=[value],
+                                      symphony=isa == "symphony")
+                    self.assertEqual(machine.run(result.image.symbols["_halt"]), value)
+                    self.assertEqual(machine.outputs, [expected])
+
+                with self.assertRaisesRegex(CompileError, "exceeds the strict U16 range"):
+                    compile_source(BRANCH, target=Target(isa=isa, preset="strict",
+                                                         load_address=0x10000))
+                for preset in ("strict", "assembly"):
+                    with self.assertRaisesRegex(CompileError, "--pic is unsupported"):
+                        compile_source(BRANCH, target=Target(isa=isa, preset=preset, pic=True))
+
+                high = compile_source("int main(void) { return 7; }",
+                                      target=Target(isa=isa, preset="assembly",
+                                                    load_address=0x10000))
+                self.assertIn("jmp r7  // target: _halt", high.image.assembly)
+
+    def test_exact_u16_boundary_and_fixed_bits(self):
+        a = Assembler(Target(isa="dynphony", preset="strict", load_address=0xFFFB))
+        a.branch("je", "limit")
+        a.label("limit")
+        a.finish()
+        self.assertEqual(a.code, bytes.fromhex("51 0f ff ff"))
+
+        target = Target(preset="strict")
+        for raw in ("49 0f 07 00", "51 01 00 04", "2a 12 00 00",
+                    "68 10 02 00", "01 10 00 ff"):
+            with self.subTest(raw=raw), self.assertRaises(CompileError):
+                list(decode_text(bytes.fromhex(raw), target))
+
+    def test_labeled_assembly_round_trips_with_initialized_data_and_virtual_bss(self):
+        source = """
+            unsigned int input(void);
+            void output(unsigned int x);
+            unsigned int persistent_load(unsigned int address);
+            void persistent_store(unsigned int address, unsigned int value);
+            unsigned initialized[2] = {9, 17};
+            unsigned *pointer = &initialized[1];
+            unsigned zeroed[64];
+            int main(void) {
+                unsigned x = input();
+                if (x == 7) output(*pointer); else output(22);
+                persistent_store(8, x);
+                return initialized[x & 1] + zeroed[x & 63] + persistent_load(8);
+            }
+        """
+        for isa in ("symphony", "dynphony"):
+            with self.subTest(isa=isa), tempfile.TemporaryDirectory() as directory:
+                paths = Path(directory)
+                c_path = paths / "test.c"
+                asm = paths / "test.asm"
+                obj = paths / "test.o"
+                binary = paths / "test.bin"
+                c_path.write_text(source)
+                address = 0x200
+                options = ("--target", isa, "--load-address", hex(address))
+                subprocess.run([sys.executable, "-m", "symphony", str(c_path), *options,
+                                "--preset", "assembly", "-o", str(asm)],
+                               cwd=ROOT, check=True, capture_output=True)
+                output = asm.read_text()
+                self.assertRegex(output, r"(?m)^    j(?:e|ne) [A-Za-z_]\w*$")
+                self.assertIn("// BSS [", output)
+                self.assertIn("// .text\n// .globl _start\n_start:", output)
+                self.assertRegex(output, r"(?m)^    U8 0x[0-9a-f]{2}$")
+                self.assertNotRegex(output, r"(?m)^\s*\.(?:text|globl|byte)\b")
+                flags = ["-mdynphony"] if isa == "dynphony" else []
+                subprocess.run([sys.executable, str(TOOLS / "symphony_as.py"), *flags,
+                                "-o", str(obj), str(asm)], check=True, capture_output=True)
+                subprocess.run([sys.executable, str(TOOLS / "symphony_ld.py"),
+                                "--load-address", hex(address), "-o", str(binary),
+                                str(obj)], check=True, capture_output=True)
+                target = Target(isa=isa, load_address=address, preset="strict",
+                                bss_mode="assume-zeroed")
+                result = compile_source(source, target=target)
+                data = binary.read_bytes()
+                self.assertEqual(data, result.image.binary)
+
+                symbols = result.image.symbols
+                self.assertGreaterEqual(symbols["zeroed"], address + len(data))
+                for initial, expected in ((0, 24), (100, 124)):
+                    machine = Machine(data, load_address=address, inputs=[7],
+                                      persistent_size=256, symphony=isa == "symphony")
+                    machine.write(symbols["zeroed"] + 7 * 4, initial, 4)
+                    self.assertEqual(machine.run(symbols["_halt"]), expected)
+                    self.assertEqual(machine.outputs, [17])

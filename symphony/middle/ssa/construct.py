@@ -5,11 +5,9 @@ of pre-SSA "variable" into real single-assignment SSA values, using
 Cytron/Ferrante/Rosen/Wegman/Zadeck phi placement at dominance frontiers and
 renaming uses to the reaching definition along each path:
 
-* Non-escaping scalar locals -- address only ever used as the first operand
-  of a ``load`` or ``store``, and never a function parameter, since the
-  backend materializes incoming arguments directly into a parameter's stack
-  slot, so a parameter's memory form stays the entry point for its value.
-  Keyed by the local's symbol key.
+* Non-escaping scalar locals and writable parameters, whose addresses are
+  only used as the first operand of a load or store. The incoming ABI
+  value is the first definition of a promoted parameter.
 * Bare join values the lowerer already builds by hand for ``&&``/``||``/
   ``?:``: one value id pre-allocated before either arm, assigned with a
   ``copy`` in each arm. These are exactly a hand-written phi with the
@@ -44,34 +42,41 @@ class SSAFunction:
     phis: dict  # block label -> {local key -> phi Instruction}
 
 
-def _promotable_locals(function):
-    """Local symbols whose address never escapes a load/store first operand."""
+def _promotable_slots(function):
+    """Find scalar slots that can be replaced by SSA values."""
     param_keys = {p.key for p in function.params}
     addr_of = {}
+    uses = {}
+    existing_params = set()
     for instruction in function.instructions:
         if instruction.op == "local_addr":
             addr_of.setdefault(instruction.extra, []).append(instruction.dst)
+        elif instruction.op == "param":
+            existing_params.add(instruction.extra[1])
 
-    uses = {}
-    for instruction in function.instructions:
         for position, value in enumerate(instruction.args):
             uses.setdefault(value, []).append((instruction, position))
 
     promotable = {}
-    for symbol in function.locals:
-        if symbol.key in param_keys or symbol.type.kind not in ("int", "bool", "pointer"):
+    for symbol in function.locals + function.params:
+        if symbol.key in existing_params or symbol.type.kind not in ("int", "bool", "pointer"):
             continue
         values = addr_of.get(symbol.key, ())
         if not values:
             continue
-        if all(
-            all(
-                position == 0 and user.op in ("load", "store")
-                for user, position in uses.get(value, ())
-            )
-            for value in values
+        accesses = [
+            access for value in values for access in uses.get(value, ())
+        ]
+        if any(
+            position != 0 or user.op not in ("load", "store")
+            for user, position in accesses
         ):
-            promotable[symbol.key] = symbol.type
+            continue
+        if symbol.key in param_keys and not any(user.op == "store" for user, _ in accesses):
+            # The later read-only pass also handles parameters whose stores
+            # disappear during optimization.
+            continue
+        promotable[symbol.key] = symbol.type
     return promotable
 
 
@@ -99,10 +104,31 @@ def construct(function):
     (verification, destruction) can reuse its CFG/dominator information
     without recomputing it.
     """
-    local_vars = _promotable_locals(function)
+    local_vars = _promotable_slots(function)
     join_vars = _promotable_join_values(function)
     promotable = {**local_vars, **join_vars}
     cfg = build_cfg(function)
+    initial = {}
+    parameters = []
+    for index, parameter in enumerate(function.params, 1):
+        if parameter.key not in local_vars:
+            continue
+        value = function.values
+        function.values += 1
+        parameters.append(Instruction("param", value, (), parameter.type, (index, parameter.key)))
+        initial[parameter.key] = value
+    if parameters:
+        entry = cfg.blocks[0]
+        if entry.predecessors:
+            # A jump to the first source block must not reinitialize the
+            # parameters. Give the ABI entry a separate incoming edge.
+            label = f"{function.name}.parameter_entry"
+            while label in cfg.by_label or label in cfg.label_blocks:
+                label += "_"
+            function.blocks.insert(0, BasicBlock(label, parameters))
+            cfg = build_cfg(function)
+        else:
+            entry.instructions[:0] = parameters
     dominators = build_dominator_tree(cfg)
 
     address_of = {}  # value id -> promoted local key
@@ -112,6 +138,8 @@ def construct(function):
                 address_of[instruction.dst] = instruction.extra
 
     defining_blocks = {key: set() for key in promotable}
+    for key in initial:
+        defining_blocks[key].add(cfg.blocks[0].label)
     for block in cfg.blocks:
         for instruction in block.instructions:
             if instruction.op == "store" and instruction.args[0] in address_of:
@@ -185,7 +213,7 @@ def construct(function):
             rename(child, current)
 
     if cfg.blocks:
-        rename(cfg.blocks[0].label, {})
+        rename(cfg.blocks[0].label, initial)
 
     # Blocks unreachable from entry have no dominator-tree path and are never
     # visited above; mem2reg is only meaningful for reachable code, so leave

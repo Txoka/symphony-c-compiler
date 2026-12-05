@@ -27,6 +27,8 @@ from symphony.targets.symphony.registers import parse_register, Register
 
 from symphony_obj import ObjectFile, Reloc, Symbol
 
+COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|(?P<comment>//|#)')
+
 COND_JUMP = {
     "je": "je", "jne": "jne", "jb": "jb", "jae": "jae", "jbe": "jbe",
     "ja": "ja", "jl": "jl", "jge": "jge", "jle": "jle", "jg": "jg",
@@ -92,6 +94,16 @@ def parse_mem_operand(tok):
     if not m:
         raise ValueError(f"expected [reg] memory operand, got {tok!r}")
     return parse_register(m.group(1))
+
+
+def parse_persistent_address(tok):
+    tok = tok.strip()
+    if tok.startswith("[") and tok.endswith("]"):
+        tok = tok[1:-1].strip()
+    try:
+        return parse_register_operand(tok), False
+    except ValueError:
+        return int(tok, 0), True
 
 
 def _parse_asm_string(rest):
@@ -193,9 +205,10 @@ class Assembler:
 
     @staticmethod
     def split_line(raw):
-        line = raw.split("#", 1)[0].rstrip()
-        line = line.strip()
-        return line
+        for token in COMMENT_OR_STRING.finditer(raw):
+            if token.lastgroup == "comment":
+                return raw[:token.start()].strip()
+        return raw.strip()
 
     def assemble(self, text):
         # Pass 1: compute instruction sizes and section layout, recording
@@ -220,7 +233,7 @@ class Assembler:
                     self.labels[name] = (self.cur_section, offsets[self.cur_section])
                 parsed_lines.append(("label", name))
                 continue
-            if line.startswith("."):
+            if line.startswith(".") or line.split(None, 1)[0] == "U8":
                 self._handle_directive(line, offsets, parsed_lines)
                 continue
             # instruction
@@ -262,6 +275,12 @@ class Assembler:
         mnem = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
         operands = [o.strip() for o in rest.split(",")] if rest else []
+        mnem = {
+            "in": "input",
+            "out": "output",
+            "pload": "persistent_load",
+            "pstore": "persistent_store",
+        }.get(mnem, mnem)
         return mnem, operands
 
     def _handle_directive(self, line, offsets, parsed_lines):
@@ -302,6 +321,12 @@ class Assembler:
             if name != ".ascii":
                 data += b"\x00"
             parsed_lines.append(("data", self.cur_section, bytes(data)))
+            offsets[self.cur_section] += len(data)
+            return
+
+        if name == "U8":
+            data = bytes([int(rest, 0)])
+            parsed_lines.append(("data", self.cur_section, data))
             offsets[self.cur_section] += len(data)
             return
 
@@ -463,10 +488,10 @@ class Assembler:
         if mnem == "screen":
             _, value = operands
             return len(isa.screen(0, Register.ZR, False)) if self._is_register(value) else len(isa.screen(0, 0, True))
-        if mnem == "persistent_load":
-            return len(isa.persistent_load(Register.ZR, Register.ZR))
-        if mnem == "persistent_store":
-            return len(isa.persistent_store(Register.ZR, Register.ZR))
+        if mnem in ("persistent_load", "persistent_store"):
+            address = operands[1] if mnem == "persistent_load" else operands[0]
+            _, immediate = parse_persistent_address(address)
+            return len(isa.persistent_load(Register.ZR, 0, immediate))
         if mnem == "link_return":
             return len(isa.link_return())
         if mnem == "link_call":
@@ -628,14 +653,16 @@ class Assembler:
 
         if mnem == "persistent_load":
             d, address = operands
+            value, immediate = parse_persistent_address(address)
             return self._enc(isa.persistent_load(
-                parse_register_operand(d), parse_register_operand(address)
+                parse_register_operand(d), value, immediate
             ))
 
         if mnem == "persistent_store":
             address, value = operands
+            target, immediate = parse_persistent_address(address)
             return self._enc(isa.persistent_store(
-                parse_register_operand(address), parse_register_operand(value)
+                target, parse_register_operand(value), immediate
             ))
 
         if mnem == "counter":

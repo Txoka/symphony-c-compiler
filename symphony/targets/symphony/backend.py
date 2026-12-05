@@ -3,6 +3,8 @@
 from . import isa
 from .abi import ABI
 from .assembler import Assembler
+from .assembly import render_assembly
+from .strict import decode_text
 from .config import Image, Target
 from ...middle.model import CompileError, align_up
 from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
@@ -1274,6 +1276,7 @@ class Backend:
             a.branch("jmp", overflow_loop)
             a.label(overflow_loop)
             a.branch("jmp", "_stack_overflow")
+        text_size = len(a.code)
         for section in ("rodata", "data"):
             for g in self.module.globals:
                 if g.section != section:
@@ -1283,7 +1286,9 @@ class Backend:
                 a.emit_data(g.data)
         # Relax branches/calls before assigning addresses to reservations that
         # live immediately after the serialized image.
+        data_size = len(a.code) - text_size
         a.relax_controls()
+        text_size = len(a.code) - data_size
         virtual_end = len(a.code)
         bss = self.bss_globals()
         if bss:
@@ -1330,7 +1335,13 @@ class Backend:
             k: v + (0 if self.target.pic else self.target.load_address)
             for k, v in a.labels.items()
         }
-        return Image(bytes(a.code), symbols, self.target, self.frames)
+        image = Image(bytes(a.code), symbols, self.target, self.frames)
+        if self.target.preset == "assembly":
+            image.assembly = render_assembly(image, text_size, a.control_targets)
+        elif self.target.strict_isa:
+            for _ in decode_text(image.binary[:text_size], self.target):
+                pass
+        return image
 
 
 def generate(module, target=None):
