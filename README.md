@@ -250,6 +250,11 @@ Within a compilation, the linker can reuse an exact text layout when the
 target, emitted text, fixups, symbols and static section layout match.
 Use `--opt reuse_link_layout=false` to disable this cache.
 
+Use `--opt memory_variant_shadow=true` to print JSON diagnostics for the
+alias-aware memory trial on standard error. These report estimated byte and
+hot-path costs, estimator and linked-variant times in nanoseconds, and the
+exact linked-size winner. The estimate has no effect on the generated image.
+
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
 remove a private helper. `--opt forwarding_inline_trial_limit=3` controls how

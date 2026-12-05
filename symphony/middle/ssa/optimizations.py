@@ -181,6 +181,7 @@ OPTIMIZATIONS = {
 
     # Consult object and call effects before invalidating an available load.
     "alias_aware_loop_memory": True,
+    "memory_variant_shadow": False,
 
     # Prove disjoint accesses across bounded affine loop iterations.
     "affine_loop_dependence": True,

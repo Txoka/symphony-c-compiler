@@ -6,6 +6,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cache
 from itertools import chain
+from json import dumps as json_dumps
+import sys
+from time import perf_counter_ns
 from .frontends.c import CFrontend
 from .frontends.protocol import SourceFrontend
 from .middle.lowering import lower_intrinsics
@@ -75,6 +78,7 @@ from .middle.ssa.loop_memory import (
 from .middle.ssa.loop_fill import recognize_local_zero_fills
 from .middle.ssa.value_numbering import share_affine_address_bases, share_affine_address_expressions
 from .targets.symphony.function_layout import order_functions
+from .targets.symphony.memory_cost import compare_memory_costs
 from .targets.symphony import generate, Target
 from .targets.symphony.backend import reuse_function_fragments
 from .targets.symphony.assembler import ConditionalBranchRangeError, reuse_link_layouts
@@ -825,13 +829,35 @@ class Compiler:
             for old, new in zip(ir.functions, trial.functions)
         ):
             candidate = trial
+        shadow = None
+        if candidate is not None and optimization_enabled("memory_variant_shadow"):
+            start = perf_counter_ns()
+            pairs = [(old, new) for old, new in zip(ir.functions, candidate.functions, strict=True)
+                     if old.instructions != new.instructions]
+            shadow = compare_memory_costs(pairs, self.target)
+            shadow["estimate_ns"] = perf_counter_ns() - start
+        start = perf_counter_ns() if shadow is not None else None
         best, inline_trial = self._finish_after_memory(frontend, ir)
+        if shadow is not None:
+            shadow["ordinary_bytes"] = len(best.image.binary)
+            shadow["ordinary_compile_ns"] = perf_counter_ns() - start
+            start = perf_counter_ns()
         if candidate is not None:
             try:
                 trial, inlined = self._finish_after_memory(frontend, candidate)
-            except (ConditionalBranchRangeError, ImageCapacityError):
+            except (ConditionalBranchRangeError, ImageCapacityError) as error:
+                if shadow is not None:
+                    shadow.update(exact="ordinary", alias_error=type(error).__name__,
+                                  alias_compile_ns=perf_counter_ns() - start)
+                    print(json_dumps({"memory_variant_shadow": shadow}), file=sys.stderr)
                 return best, inline_trial
-            if len(trial.image.binary) <= len(best.image.binary):
+            choose_alias = len(trial.image.binary) <= len(best.image.binary)
+            if shadow is not None:
+                shadow.update(exact="alias" if choose_alias else "ordinary",
+                              alias_bytes=len(trial.image.binary),
+                              alias_compile_ns=perf_counter_ns() - start)
+                print(json_dumps({"memory_variant_shadow": shadow}), file=sys.stderr)
+            if choose_alias:
                 return trial, inlined
         return best, inline_trial
 
