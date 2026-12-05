@@ -1,5 +1,7 @@
 """Dynphony instruction names and encoders; Symphony pads them to four bytes. All immediates are U16."""
 
+from ...middle.ssa.optimizations import enabled
+
 from .registers import (
     REGISTER_NAMES,
     REGISTERS_BY_NAME,
@@ -62,13 +64,15 @@ def jump(op, target, immediate=False):
     )
 
 
-def load(size, d, address):
-    return bytes([0x60 + {1: 0, 2: 1, 4: 2}[size], reg(d) * 16, reg(address)])
+def load(size, d, address, immediate=False):
+    opcode = (0x70 if immediate else 0x60) + {1: 0, 2: 1, 4: 2}[size]
+    operand = u16(address) if immediate else bytes([reg(address)])
+    return bytes([opcode, reg(d) * 16]) + operand
 
-
-def store(size, address, value):
-    return bytes([0x64 + {1: 0, 2: 1, 4: 2}[size], reg(value), reg(address)])
-
+def store(size, address, value, immediate=False):
+    opcode = (0x74 if immediate else 0x64) + {1: 0, 2: 1, 4: 2}[size]
+    operand = u16(address) if immediate else bytes([reg(address)])
+    return bytes([opcode, reg(value)]) + operand
 
 def input_(d):
     return bytes([0x01, reg(d) * 16])
@@ -109,6 +113,13 @@ def persistent_store(address, value, immediate=False):
     return bytes([0x77 if immediate else 0x67, value]) + (
         u16(address) if immediate else bytes([reg(address)])
     )
+
+
+HALT_OPCODE = 0x08
+
+
+def halt():
+    return bytes([HALT_OPCODE])
 
 
 def counter(d):
@@ -187,4 +198,6 @@ def cheap_constant(r, value):
     magnitude = (-value) & 0xFFFFFFFF
     if magnitude <= 0xFFFF:
         return alu("sub", r, 0, magnitude, True)
+    if value & 0xFFFF == 0 and enabled("short_high_half_constants"):
+        return mov(r, value >> 16, True) + alu("lsl", r, r, 16, True)
     return constant(r, value)

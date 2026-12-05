@@ -169,9 +169,9 @@ A Dynphony instruction's length follows from its opcode: `nop` is one byte,
 other I/O operations carry their own lengths, and every ALU, jump and memory instruction is 3 bytes in its
 register form and 4 in its immediate form, as selected by opcode bit 4.
 
-There is no halt instruction. A program stops by jumping to itself, which
-leaves the PC unchanged; an implementation detects that stationary PC and stops
-executing.
+Base images terminate with a self-jump, which leaves the PC unchanged.
+Extended images use the dedicated `halt` opcode `0x08`, encoded in one byte
+on Comphony and padded to four bytes on Symphony.
 
 ## Subroutines
 

@@ -49,7 +49,7 @@ def run_stage0(
     compiler, source, load_address=8192, persistent_size=1 << 16, symphony=None
 ):
     if symphony is None:
-        symphony = compiler.image.target.isa == "symphony"
+        symphony = bool(compiler.image.target.fixed_instruction_width)
     project = Project((ProjectFile("main.c", bytes(source)),))
     persistent = make_persistent_image(
         project,
@@ -60,7 +60,7 @@ def run_stage0(
     machine = Machine(
         compiler.image.binary,
         persistent_size=persistent_size,
-        symphony=compiler.image.target.isa == "symphony",
+        symphony=bool(compiler.image.target.fixed_instruction_width),
     )
     machine.persistent[:] = persistent
     status = run_machine(machine, compiler.image.symbols["_halt"], 50_000_000)
@@ -93,7 +93,7 @@ def main():
     )
     args = parser.parse_args()
 
-    compiler = build_stage0(Target(isa=args.target))
+    compiler = build_stage0(Target(isa=args.target + "-ext"))
     args.compiler_output.parent.mkdir(parents=True, exist_ok=True)
     args.compiler_output.write_bytes(compiler.image.binary)
 

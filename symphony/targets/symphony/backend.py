@@ -5,9 +5,14 @@ from .abi import ABI
 from .assembler import Assembler
 from .assembly import render_assembly
 from .strict import decode_text
+from .layout import backedge_layout
 from .config import Image, Target
 from ...middle.model import CompileError, align_up
-from ...middle.ssa.allocate import copy_coalescing_groups, interference_graph
+from ...middle.ssa.allocate import copy_coalescing_groups, integer_register_casts, interference_graph
+from ...middle.ssa.optimizations import enabled
+
+
+STACK_GUARD_SCRATCH = isa.Register.R10
 
 
 class Backend:
@@ -26,15 +31,29 @@ class Backend:
         self.frames = {}
         self.private_id = 0
         self.needs_stack_overflow = False
+        self.heap_end_symbol = next(
+            (g.symbol.key for g in module.globals if g.symbol.name == "__dyn_heap_end"),
+            None,
+        )
         self.bss_clear_unroll = None
+        self.sp_frame = None
         self.select_bss_sections()
 
     def unique(self):
         self.private_id += 1
         return f"@backend.{self.private_id}"
 
+    def _order_bss(self, globals_):
+        if self.target.pic or not enabled("small_bss_first"):
+            return globals_
+        # A large reservation can consume the whole immediate address range.
+        # Keep small objects ahead of it while preserving each group's order.
+        return sorted(globals_, key=lambda global_: len(global_.data) > 0xFFFF)
+
     def bss_globals(self):
-        return [global_ for global_ in self.module.globals if global_.section == "bss"]
+        return self._order_bss([
+            global_ for global_ in self.module.globals if global_.section == "bss"
+        ])
 
     def bss_size(self, globals_=None):
         size = 0
@@ -97,7 +116,7 @@ class Backend:
         elif self.target.bss_mode == "never":
             section = "data"
         else:
-            bss_size = self.bss_size(candidates)
+            bss_size = self.bss_size(self._order_bss(candidates))
             data_size = sum(len(global_.data) for global_ in candidates)
             eligible = [
                 unroll for unroll, cost in self.clear_plans(bss_size)
@@ -115,12 +134,8 @@ class Backend:
             global_.section = section
 
     def needs_heap_start(self):
-        return any(
-            instruction.op == "stack_alloc"
-            or (
-                instruction.op == "global_addr"
-                and instruction.extra == "__dyn_heap_start"
-            )
+        return self.needs_stack_overflow or any(
+            instruction.op == "global_addr" and instruction.extra == "__dyn_heap_start"
             for function in self.module.functions
             for instruction in function.instructions
         )
@@ -206,6 +221,7 @@ class Backend:
 
         a = self.a
         instructions = f.instructions
+        register_casts = integer_register_casts(instructions)
         remaining_uses = {}
         definitions = {}
         for instruction in instructions:
@@ -367,7 +383,7 @@ class Backend:
                 source = operands[0][1]
                 if target != source:
                     a.emit(isa.mov(target, source))
-                if op == "cast":
+                if op == "cast" and (instruction.dst, instruction.args[0]) not in register_casts:
                     self.normalize(target, instruction.type)
             elif op == "unary":
                 source = operands[0][1]
@@ -402,13 +418,16 @@ class Backend:
         return False
 
     def slot_address(self, offset, r=7):
+        if self.sp_frame is not None:
+            self.a.emit(isa.alu("add", r, 14, self.sp_frame - offset, True))
+            return
         if offset <= 0xFFFF:
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, offset, True))
         else:
             self.a.emit(isa.cheap_constant(r, offset))
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
 
-    def get(self, v, r):
+    def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
             if source != r:
@@ -423,8 +442,41 @@ class Backend:
             elif definition.op == "local_addr":
                 self.slot_address(self.locals[definition.extra], r)
             return
-        self.slot_address(self.temp_offsets[v])
-        self.a.emit(isa.load(4, r, 7))
+        address = r if use_destination_for_address else ABI.scratch_register
+        self.slot_address(self.temp_offsets[v], address)
+        self.a.emit(isa.load(4, r, address))
+
+    def operand_register(self, value, scratch):
+        if not enabled("direct_register_operands"):
+            self.get(value, scratch)
+            return scratch
+        definition = self.rematerialized.get(value)
+        if definition is not None and definition.op == "const" and definition.extra == 0:
+            return 0
+        register = self.register_values.get(value)
+        if register is None:
+            self.get(value, scratch)
+            return scratch
+        return register
+
+    def operand_registers(self, left, right):
+        if not enabled("direct_register_operands"):
+            if self.register_values.get(right) == 1:
+                if self.register_values.get(left) == 2:
+                    self.a.emit(isa.mov(ABI.scratch_register, 2))
+                    self.a.emit(isa.mov(2, 1))
+                    self.a.emit(isa.mov(1, ABI.scratch_register))
+                else:
+                    self.get(right, 2)
+                    self.get(left, 1)
+            else:
+                self.get(left, 1)
+                self.get(right, 2)
+            return 1, 2
+        left_scratch = 2 if self.register_values.get(right) == 1 else 1
+        left_register = self.operand_register(left, left_scratch)
+        right_register = self.operand_register(right, 1 if left_register == 2 else 2)
+        return left_register, right_register
 
     def put(self, v, r=1):
         if v in self.register_values:
@@ -497,84 +549,198 @@ class Backend:
             a.emit(isa.jump("jmp", 1))
         elif name == "__dyn_heap_remaining":
             self.get(args[0], 1)
-            mask = self.target.ram_size - 1
-            if mask <= 0xFFFF:
-                a.emit(isa.alu("and", 1, 1, mask, True))
-                a.emit(isa.alu("and", 2, 14, mask, True))
+            if self.target.checks_fixed_stack_growth:
+                self.mask_ram_address(1)
+                unavailable, done = self.unique(), self.unique()
+                if self.target.ram_size == 2**32:
+                    compare = self.unique()
+                    a.emit(isa.alu("cmp", 15, 14, 0))
+                    a.branch("jne", compare)
+                    a.emit(isa.alu("sub", 1, 0, 1))
+                    a.branch("jmp", done)
+                    a.label(compare)
+                a.emit(isa.alu("cmp", 15, 14, 1))
+                a.branch("jbe", unavailable)
+                a.emit(isa.alu("sub", 1, 14, 1))
+                a.branch("jmp", done)
+                a.label(unavailable)
+                a.emit(isa.mov(1, 0))
+                a.label(done)
+                # Leave one byte so the aligned heap frontier cannot wrap at RAM end.
+                a.emit(isa.alu("cmp", 15, 1, 0))
+                empty = self.unique()
+                a.branch("je", empty)
+                a.emit(isa.alu("sub", 1, 1, 1, True))
+                a.label(empty)
             else:
-                a.emit(isa.cheap_constant(7, mask))
-                a.emit(isa.alu("and", 1, 1, 7))
-                a.emit(isa.alu("and", 2, 14, 7))
-            unavailable = self.unique()
-            done = self.unique()
-            a.emit(isa.alu("cmp", 15, 2, 1))
-            a.branch("jb", unavailable)
-            a.emit(isa.alu("sub", 1, 2, 1))
-            a.branch("jmp", done)
-            a.label(unavailable)
-            a.emit(isa.mov(1, 0))
-            a.label(done)
+                self.mask_wrapped_addresses((1, 1), (2, 14))
+                unavailable, done = self.unique(), self.unique()
+                a.emit(isa.alu("cmp", 15, 2, 1))
+                a.branch("jb", unavailable)
+                a.emit(isa.alu("sub", 1, 2, 1))
+                a.branch("jmp", done)
+                a.label(unavailable)
+                a.emit(isa.mov(1, 0))
+                a.label(done)
         else:
             raise AssertionError(f"unknown intrinsic {name}")
 
-    def place_call_arguments(self, arguments):
-        """Place register arguments and push arguments seven onward right-to-left."""
+    def mask_ram_address(self, register):
+        shift = 32 - (self.target.ram_size.bit_length() - 1)
+        if shift:
+            self.a.emit(isa.alu("lsl", register, register, shift, True))
+            self.a.emit(isa.alu("lsr", register, register, shift, True))
+
+    def mask_wrapped_addresses(self, *addresses):
+        mask = self.target.ram_size - 1
+        immediate = mask <= 0xFFFF
+        if not immediate:
+            self.a.emit(isa.cheap_constant(7, mask))
+        for destination, source in addresses:
+            self.a.emit(isa.alu("and", destination, source, mask if immediate else 7, immediate))
+
+    def guard_vla_wrapped_stack(self):
+        a = self.a
+        self.needs_stack_overflow = True
+        a.emit(isa.alu("cmp", 15, 1, 0))
+        a.branch("je", "_stack_overflow")
+        if self.target.ram_size < 2**32:
+            a.emit(isa.cheap_constant(7, self.target.ram_size))
+            a.emit(isa.alu("cmp", 15, 1, 7))
+            a.branch("jae", "_stack_overflow")
+        a.emit(isa.alu("sub", 2, 14, 1))
+        self.mask_wrapped_addresses((2, 2))
+        if self.heap_end_symbol is not None:
+            a.address(7, self.heap_end_symbol)
+            a.emit(isa.load(4, 1, 7))
+            have_heap = self.unique()
+            a.emit(isa.alu("cmp", 15, 1, 0))
+            a.branch("jne", have_heap)
+        a.address(1, "__dyn_heap_start")
+        a.emit(isa.alu("add", 1, 1, 3, True))
+        a.emit(isa.cheap_constant(7, -4))
+        a.emit(isa.alu("and", 1, 1, 7))
+        if self.heap_end_symbol is not None:
+            a.label(have_heap)
+        a.emit(isa.alu("cmp", 15, 2, 1))
+        a.branch("jb", "_stack_overflow")
+
+    def guard_stack_subtraction(self, amount, *, immediate=False):
+        a = self.a
+        self.needs_stack_overflow = True
+        a.emit(isa.alu("cmp", ABI.status_register, 14, amount, immediate))
+        if self.target.ram_size == 2**32:
+            enough = self.unique()
+            a.branch("jae", enough, scratch=STACK_GUARD_SCRATCH)
+            a.emit(isa.alu("cmp", ABI.status_register, 14, 0))
+            a.branch("jne", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+            a.label(enough)
+        else:
+            a.branch("jb", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+
+    def guard_stack_floor(self, proposed):
+        a = self.a
+        scratch = ABI.status_register
+        if self.heap_end_symbol is not None:
+            present = self.unique()
+            a.address(scratch, self.heap_end_symbol)
+            a.emit(isa.load(4, scratch, scratch))
+            a.emit(isa.alu("cmp", scratch, scratch, 0))
+            # Comparing overwrites flags, so reload the heap end on this path.
+            missing = self.unique()
+            a.branch("je", missing, scratch=STACK_GUARD_SCRATCH)
+            a.address(scratch, self.heap_end_symbol)
+            a.emit(isa.load(4, scratch, scratch))
+            a.branch("jmp", present, scratch=STACK_GUARD_SCRATCH)
+            a.label(missing)
+        a.address(scratch, "__dyn_heap_start", 3)
+        a.emit(isa.alu("lsr", scratch, scratch, 2, True))
+        a.emit(isa.alu("lsl", scratch, scratch, 2, True))
+        if self.heap_end_symbol is not None:
+            a.label(present)
+        self.mask_ram_address(scratch)
+        a.emit(isa.alu("cmp", scratch, proposed, scratch))
+        a.branch("jb", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+
+    def guard_fixed_stack_growth(self, amount):
+        if not self.target.checks_fixed_stack_growth or amount == 0:
+            return
+        a = self.a
+        scratch = ABI.status_register
+        immediate = amount <= 0xFFFF
+        operand = amount if immediate else scratch
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        self.guard_stack_subtraction(operand, immediate=immediate)
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        a.emit(isa.alu("sub", 14, 14, operand, immediate))
+        self.guard_stack_floor(14)
+        if not immediate:
+            a.emit(isa.cheap_constant(scratch, amount))
+        a.emit(isa.alu("add", 14, 14, operand, immediate))
+
+    def place_call_arguments(self, arguments, indirect_target=None):
+        """Set up outgoing arguments and the indirect target as parallel moves."""
         register_count = len(ABI.argument_registers)
-        register_arguments = arguments[:register_count]
         stack_arguments = arguments[register_count:]
+        if self.target.checks_fixed_stack_growth:
+            if enabled("parallel_call_arguments"):
+                # Indirect call argument cycles can need one temporary word.
+                staging = int(indirect_target is not None and bool(arguments))
+            else:
+                staging = min(register_count, len(arguments))
+            self.guard_fixed_stack_growth(4 * (len(stack_arguments) + staging))
         for value in reversed(stack_arguments):
-            self.get(value, 1)
-            self.a.emit(isa.push(1))
+            source = self.register_values.get(value)
+            if source is None:
+                # The indirect target has not been installed in flags yet.
+                source = ABI.status_register
+                self.get(value, source, use_destination_for_address=True)
+            self.a.emit(isa.push(source))
 
-        homes = [self.register_values.get(value) for value in register_arguments]
-        # SSA entry parameters may still live in *any* argument register.
-        # Treat them all as simultaneous sources: otherwise materializing an
-        # early argument can overwrite a later one (for example, a tail call
-        # passing ``(b, a)`` when ``a`` and ``b`` reside in r1 and r2).
-        caller_homes = any(
-            home is not None and home in ABI.argument_registers for home in homes
-        )
-        if not caller_homes:
-            for register, value in enumerate(register_arguments, 1):
-                self.get(value, register)
+        if not enabled("parallel_call_arguments"):
+            registers = ABI.argument_registers[:len(arguments)]
+            for value in arguments[:register_count]:
+                self.get(value, ABI.status_register, use_destination_for_address=True)
+                self.a.emit(isa.push(ABI.status_register))
+            if indirect_target is not None:
+                self.get(indirect_target, ABI.call_target_register, use_destination_for_address=True)
+            for register in reversed(registers):
+                self.a.emit(isa.pop(register))
             return len(stack_arguments)
 
-        if all(home is not None for home in homes):
-            pending = [
-                [register, home]
-                for register, home in enumerate(homes, 1)
-                if register != home
-            ]
-            while pending:
-                selected = next(
-                    (
-                        index
-                        for index, (target, _) in enumerate(pending)
-                        if target
-                        not in {
-                            source
-                            for other, source in pending
-                            if other != target
-                        }
-                    ),
-                    None,
-                )
-                if selected is None:
-                    # flags is caller-clobbered and is not an argument register.
-                    self.a.emit(isa.mov(ABI.status_register, pending[0][1]))
-                    pending[0][1] = ABI.status_register
-                    continue
-                target, source = pending.pop(selected)
-                self.a.emit(isa.mov(target, source))
-            return len(stack_arguments)
+        pending = {}
+        for destination, value in zip(ABI.argument_registers, arguments):
+            source = self.register_values.get(value)
+            if source != destination:
+                pending[destination] = (value, source)
+        if indirect_target is not None:
+            pending[ABI.call_target_register] = (
+                indirect_target, self.register_values.get(indirect_target)
+            )
 
-        # Mixed computed/register arguments need storage so materializing one
-        # cannot overwrite a later caller-register source.
-        for value in register_arguments:
-            self.get(value, 1)
-            self.a.emit(isa.push(1))
-        for register in range(len(register_arguments), 0, -1):
-            self.a.emit(isa.pop(register))
+        while pending:
+            sources = {source for _, source in pending.values()}
+            destination = next((reg for reg in pending if reg not in sources), None)
+            if destination is None:
+                destination, (value, source) = next(iter(pending.items()))
+                if indirect_target is None:
+                    self.a.emit(isa.mov(ABI.status_register, source))
+                    pending[destination] = (value, ABI.status_register)
+                else:
+                    # An indirect call owns flags. Use one temporary stack
+                    # word to break the cycle instead.
+                    self.a.emit(isa.push(source))
+                    pending[destination] = (None, None)
+                continue
+            value, source = pending.pop(destination)
+            if value is None:
+                self.a.emit(isa.pop(destination))
+            elif source is None:
+                self.get(value, destination, use_destination_for_address=True)
+            else:
+                self.a.emit(isa.mov(destination, source))
         return len(stack_arguments)
 
     def discard_stack_arguments(self, count):
@@ -604,10 +770,12 @@ class Backend:
             self.a.emit(isa.cheap_constant(7, offset))
             self.a.emit(isa.alu("add", 7, ABI.frame_pointer, 7))
         self.a.emit(isa.load(type_.size, destination, 7))
-        self.normalize(destination, type_)
+        self.normalize(destination, type_, zero_extended=True)
 
-    def normalize(self, r, t):
+    def normalize(self, r, t, *, zero_extended=False):
         if t.kind == "int" and t.size < 4:
+            if zero_extended and not t.signed and enabled("unsigned_load_zero_extension"):
+                return
             shift = 32 - t.size * 8
             self.a.emit(isa.alu("lsl", r, r, shift, True))
             self.a.emit(isa.alu("asr" if t.signed else "lsr", r, r, shift, True))
@@ -632,10 +800,11 @@ class Backend:
             )
         )
         self.a.branch(jumps[op], yes)
-        self.a.emit(isa.constant(1, 0))
+        compact = enabled("compact_boolean_materialization")
+        self.a.emit(isa.mov(1, 0) if compact else isa.constant(1, 0))
         self.a.branch("jmp", end)
         self.a.label(yes)
-        self.a.emit(isa.constant(1, 1))
+        self.a.emit(isa.mov(1, 1, True) if compact else isa.constant(1, 1))
         self.a.label(end)
 
     @staticmethod
@@ -772,9 +941,29 @@ class Backend:
             ),
         )
         self.register_values = dict(pinned)
-        callee_registers = [8, 9, 10]
+        callee_registers = [8, 9]
+        # Guard branches may need scratch before any registers can be saved.
+        if not self.target.checks_fixed_stack_growth:
+            callee_registers.append(STACK_GUARD_SCRATCH)
         if not self.target.pic:
             callee_registers.append(12)
+        # A fixed frame can use sp throughout the function when every call
+        # passes its arguments in registers. Indirect call setup can push a
+        # temporary, and stack parameters and dynamic locals need a stable fp.
+        sp_frame_eligible = (
+            enabled("stack_pointer_frames")
+            and self.temp_base + 4 * len(live_values) <= 0xFFFF
+            and len(f.params) <= len(ABI.argument_registers)
+            and all(
+                item.op not in ("stack_mark", "stack_alloc", "stack_restore", "call", "tailcall")
+                and (item.op not in ("direct_call", "direct_tailcall")
+                     or (len(item.args) <= len(ABI.argument_registers)
+                         and (not item.args or enabled("parallel_call_arguments"))))
+                for item in instructions
+            )
+        )
+        if sp_frame_eligible:
+            callee_registers.append(ABI.frame_pointer)
         for group in ordered:
             values = groups[group]
             assigned = {
@@ -799,25 +988,36 @@ class Backend:
             register = next((item for item in choices if item not in forbidden), None)
             if register is not None:
                 self.register_values.update((value, register) for value in values)
-        live_values = [
-            value for value in live_values if value not in self.register_values
-        ]
-        self.temp_offsets = {}
-        for slot, value in enumerate(live_values):
-            self.temp_offsets[value] = self.temp_base + 4 * (slot + 1)
+        # The same interference checks that made a web safe to coalesce
+        # in a register also let an entirely spilled web share one word.
+        spilled = [group for group in groups if not (group & self.register_values.keys())]
+        if not enabled("spill_slot_coalescing"):
+            spilled = [(value,) for group in spilled for value in sorted(group)]
+        self.temp_offsets = {
+            value: self.temp_base + 4 * (slot + 1)
+            for slot, group in enumerate(spilled)
+            for value in group
+        }
+        return self.temp_base + 4 * len(spilled)
 
-        return self.temp_base + 4 * len(live_values)
+    def release_frame(self, frame):
+        if self.sp_frame is not None:
+            self.a.emit(isa.alu("add", 14, 14, frame, True))
+        else:
+            self.a.emit(isa.mov(14, ABI.frame_pointer))
+            self.a.emit(isa.pop(ABI.frame_pointer))
 
     def function(self, f):
         a = self.a
         a.label(f.name)
+        self.sp_frame = None
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
                 if self.target.pic:
                     a.emit(isa.counter(ABI.pic_base_register))
             elif instruction.op == "init_stack":
-                if self.target.pic:
+                if self.target.pic and not self.target.checks_fixed_stack_growth:
                     a.emit(isa.mov(14, 0))
             elif instruction.op == "zero_bss":
                 self.emit_zero_bss()
@@ -825,6 +1025,8 @@ class Backend:
                 self.emit_relocations()
             else:
                 break
+        if f.name == "_start" and self.target.checks_fixed_stack_growth:
+            a.emit(isa.cheap_constant(14, self.target.ram_size))
         if f.name == "_start" and self.needs_text_screen():
             self.emit_text_screen_setup()
         leaf_start = len(a.code)
@@ -835,6 +1037,13 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
+        if ABI.frame_pointer in self.register_values.values():
+            self.sp_frame = frame
+        instructions = (
+            backedge_layout(f, self.register_values)
+            if enabled("loop_backedge_layout") else f.instructions
+        )
+        register_casts = integer_register_casts(f.instructions)
         uses_frame = frame > 0 or len(f.params) > len(ABI.argument_registers)
         returns_to_caller = any(
             instruction.op in ("return", "tailcall", "direct_tailcall")
@@ -854,18 +1063,23 @@ class Backend:
         staged_seventh = len(f.params) >= len(ABI.argument_registers)
         self.frames[f.name] = (
             frame + 4 * len(saved_registers)
-            + (4 if uses_frame else 0) + (4 if saves_link else 0)
-            + (4 if staged_seventh else 0)
+            + (4 if uses_frame and self.sp_frame is None else 0) + (4 if saves_link else 0)
         )
         if self.frames[f.name] >= self.target.ram_size:
             raise CompileError(f"{f.name}: stack frame exceeds RAM")
+        self.guard_fixed_stack_growth(self.frames[f.name])
+        if staged_seventh:
+            # Frame setup uses r7 for stack addresses. Keep its incoming value
+            # in caller-clobbered flags until those addresses are established.
+            a.emit(isa.mov(ABI.status_register, ABI.argument_registers[-1]))
         if saves_link:
             a.emit(isa.push(ABI.link_register))
         for register in saved_registers:
             a.emit(isa.push(register))
         if uses_frame:
-            a.emit(isa.push(ABI.frame_pointer))
-            a.emit(isa.mov(ABI.frame_pointer, 14))
+            if self.sp_frame is None:
+                a.emit(isa.push(ABI.frame_pointer))
+                a.emit(isa.mov(ABI.frame_pointer, 14))
             if frame <= 0xFFFF:
                 a.emit(isa.alu("sub", 14, 14, frame, True))
             else:
@@ -876,10 +1090,6 @@ class Backend:
             for instruction in instructions
             if instruction.op == "param"
         }
-        if staged_seventh:
-            # r7 is also the backend address scratch. Preserve its incoming
-            # argument until the other parameter homes have been established.
-            a.emit(isa.push(ABI.argument_registers[-1]))
         # Store every register parameter that needs a frame slot before moving
         # any promoted parameter into its allocated home.  A move such as
         # r1 -> r4 must not destroy the still-unhandled fourth argument.
@@ -896,8 +1106,9 @@ class Backend:
                 self.slot_address(self.locals[sym.key])
                 a.emit(isa.store(sym.type.size, 7, r))
 
-        # Resolve the incoming-register permutation in parallel. r7 now carries
-        # an argument, so use caller-clobbered flags to break cycles.
+        # Both scratch registers are caller-clobbered. Use the one that is
+        # not holding the staged seventh argument to break register cycles.
+        move_scratch = ABI.scratch_register if staged_seventh else ABI.status_register
         while register_moves:
             selected = next(
                 (
@@ -913,15 +1124,14 @@ class Backend:
                 None,
             )
             if selected is None:
-                a.emit(isa.mov(ABI.status_register, register_moves[0][1]))
-                register_moves[0][1] = ABI.status_register
+                a.emit(isa.mov(move_scratch, register_moves[0][1]))
+                register_moves[0][1] = move_scratch
                 continue
             target, source = register_moves.pop(selected)
             a.emit(isa.mov(target, source))
 
         if staged_seventh:
             sym = f.params[len(ABI.argument_registers) - 1]
-            a.emit(isa.pop(ABI.status_register))
             if sym.key in promoted:
                 self.put(promoted[sym.key].dst, ABI.status_register)
             else:
@@ -971,39 +1181,17 @@ class Backend:
                 a.emit(isa.mov(1, 14))
             elif op == "stack_alloc":
                 self.get(i.args[0], 1)
-                self.needs_stack_overflow = True
-                a.emit(isa.alu("cmp", 15, 1, 0))
-                a.branch("je", "_stack_overflow")
-                if self.target.ram_size < 2**32:
-                    a.emit(isa.cheap_constant(7, self.target.ram_size))
-                    a.emit(isa.alu("cmp", 15, 1, 7))
-                    a.branch("jae", "_stack_overflow")
-                a.emit(isa.alu("sub", 2, 14, 1))
-                mask = self.target.ram_size - 1
-                if mask <= 0xFFFF:
-                    a.emit(isa.alu("and", 2, 2, mask, True))
-                else:
-                    a.emit(isa.cheap_constant(7, mask))
-                    a.emit(isa.alu("and", 2, 2, 7))
-                heap = next(
-                    (g.symbol.key for g in self.module.globals
-                     if g.symbol.name == "__dyn_heap_end"),
-                    None,
-                )
-                if heap is not None:
-                    a.address(7, heap)
-                    a.emit(isa.load(4, 1, 7))
-                    have_heap = self.unique()
+                if self.target.checks_fixed_stack_growth:
                     a.emit(isa.alu("cmp", 15, 1, 0))
-                    a.branch("jne", have_heap)
-                a.address(1, "__dyn_heap_start")
-                a.emit(isa.alu("add", 1, 1, 3, True))
-                a.emit(isa.cheap_constant(7, -4))
-                a.emit(isa.alu("and", 1, 1, 7))
-                if heap is not None:
-                    a.label(have_heap)
-                a.emit(isa.alu("cmp", 15, 2, 1))
-                a.branch("jb", "_stack_overflow")
+                    a.branch("je", "_stack_overflow", scratch=STACK_GUARD_SCRATCH)
+                    self.guard_stack_subtraction(1)
+                    a.emit(isa.alu("sub", 2, 14, 1))
+                    self.guard_stack_floor(2)
+                elif self.target.checks_heap_growth:
+                    self.guard_vla_wrapped_stack()
+                else:
+                    a.emit(isa.alu("sub", 2, 14, 1))
+                    self.mask_ram_address(2)
                 a.emit(isa.mov(14, 2))
                 a.emit(isa.mov(1, 2))
             elif op == "stack_restore":
@@ -1013,19 +1201,39 @@ class Backend:
                 self.emit_zero_bss()
                 continue
             elif op in ("cast", "copy"):
+                preserves_bits = (i.dst, i.args[0]) in register_casts
+                slot = self.temp_offsets.get(i.dst)
+                if (
+                    slot is not None and slot == self.temp_offsets.get(i.args[0])
+                    and (op == "copy" or i.type.size == 4 or preserves_bits)
+                ):
+                    # Only bit-preserving casts can join a copy web.
+                    continue
                 result_register = self.register_values.get(i.dst, 1)
                 self.get(i.args[0], result_register)
-                if op == "cast":
+                if op == "cast" and not preserves_bits:
                     self.normalize(result_register, i.type)
             elif op == "load":
                 result_register = self.register_values.get(i.dst, 1)
-                self.get(i.args[0], result_register)
-                a.emit(isa.load(i.type.size, result_register, result_register))
-                self.normalize(result_register, i.type)
+                address = self.rematerialized.get(i.args[0])
+                if (enabled("absolute_symbolic_loads") and not self.target.pic
+                        and address is not None and address.op == "global_addr"):
+                    a.load_symbol(i.type.size, result_register, address.extra)
+                else:
+                    address_register = self.operand_register(i.args[0], result_register)
+                    a.emit(isa.load(i.type.size, result_register, address_register))
+                self.normalize(result_register, i.type, zero_extended=True)
             elif op == "store":
-                self.get(i.args[0], 1)
-                self.get(i.args[1], 2)
-                a.emit(isa.store(i.type.size, 1, 2))
+                address, value = i.args
+                definition = self.rematerialized.get(address)
+                if (enabled("absolute_symbolic_stores") and not self.target.pic
+                        and definition is not None and definition.op == "global_addr"):
+                    value_register = self.operand_register(value, 2)
+                    scratch = 2 if value_register == 1 else 1
+                    a.store_symbol(i.type.size, value_register, definition.extra, scratch)
+                else:
+                    address_register, value_register = self.operand_registers(address, value)
+                    a.emit(isa.store(i.type.size, address_register, value_register))
                 continue
             elif op == "zero":
                 self.get(i.args[0], 1)
@@ -1094,23 +1302,11 @@ class Backend:
                     a.call(helper)
                 else:
                     result_register = self.register_values.get(i.dst, 1)
-                    commutative = i.extra in ("+", "&", "|", "^")
-                    if (
-                        immediate is None
-                        and commutative
-                        and self.register_values.get(right) == result_register
-                    ):
-                        left, right = right, left
-                    preserve_right = (
-                        immediate is None
-                        and left != right
-                        and self.register_values.get(right) == result_register
-                    )
-                    if preserve_right:
-                        self.get(right, 2)
-                    self.get(left, result_register)
-                    if immediate is None and not preserve_right:
-                        self.get(right, 2)
+                    if immediate is None:
+                        left_register, right_operand = self.operand_registers(left, right)
+                    else:
+                        left_register = self.operand_register(left, 1)
+                        right_operand = immediate
                     name = {
                         "+": "add",
                         "-": "sub",
@@ -1124,8 +1320,8 @@ class Backend:
                         isa.alu(
                             name,
                             result_register,
-                            result_register,
-                            immediate if immediate is not None else 2,
+                            left_register,
+                            right_operand,
                             immediate is not None,
                         )
                     )
@@ -1137,11 +1333,9 @@ class Backend:
                     and target.op == "global_addr"
                     and not self.target.pic
                 )
-                if not symbolic:
-                    # Preserve an indirect target before argument placement can
-                    # overwrite its allocated caller-saved register.
-                    self.get(i.args[0], ABI.call_target_register)
-                stack_arguments = self.place_call_arguments(arguments)
+                stack_arguments = self.place_call_arguments(
+                    arguments, None if symbolic else i.args[0]
+                )
                 if symbolic:
                     a.call(target.extra)
                 else:
@@ -1160,12 +1354,9 @@ class Backend:
                     and target.op == "global_addr"
                     and not self.target.pic
                 )
-                if not symbolic:
-                    self.get(i.args[0], ABI.call_target_register)
-                self.place_call_arguments(i.args[1:])
+                self.place_call_arguments(i.args[1:], None if symbolic else i.args[0])
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
@@ -1178,8 +1369,7 @@ class Backend:
             elif op == "direct_tailcall":
                 self.place_call_arguments(i.args)
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
@@ -1195,15 +1385,17 @@ class Backend:
                     if left_immediate is not None:
                         left, right = right, left
                         immediate = left_immediate
-                self.get(left, 1)
                 if immediate is None:
-                    self.get(right, 2)
+                    left_register, right_operand = self.operand_registers(left, right)
+                else:
+                    left_register = self.operand_register(left, 1)
+                    right_operand = immediate
                 a.emit(
                     isa.alu(
                         "cmp",
                         15,
-                        1,
-                        immediate if immediate is not None else 2,
+                        left_register,
+                        right_operand,
                         immediate is not None,
                     )
                 )
@@ -1216,8 +1408,8 @@ class Backend:
                 self.normalize(1, i.type)
             elif op == "branch_if":
                 truthy, target_label = i.extra
-                self.get(i.args[0], 1)
-                a.emit(isa.alu("cmp", 15, 1, 0))
+                register = self.operand_register(i.args[0], 1)
+                a.emit(isa.alu("cmp", 15, register, 0))
                 a.branch("jne" if truthy else "je", target_label)
                 continue
             elif op == "return":
@@ -1230,19 +1422,16 @@ class Backend:
                 if i.args:
                     self.get(i.args[0], 1)
                 if uses_frame:
-                    a.emit(isa.mov(14, ABI.frame_pointer))
-                    a.emit(isa.pop(ABI.frame_pointer))
+                    self.release_frame(frame)
                 for register in reversed(saved_registers):
                     a.emit(isa.pop(register))
                 if saves_link:
                     a.emit(isa.pop(ABI.link_register))
-                if not self.target.pic:
-                    a.label("_halt")
+                a.label("_halt")
+                if self.target.strict_isa:
                     a.branch("jmp", "_halt")
                 else:
-                    a.address(7, "_halt")
-                    a.label("_halt")
-                    a.emit(isa.jump("jmp", 7))
+                    a.emit(isa.halt())
                 terminated = True
                 # A graph rewrite may serialize another reachable block after
                 # a halt block (notably an explicit critical-edge trampoline
@@ -1257,8 +1446,7 @@ class Backend:
             return
         a.label(epilogue)
         if uses_frame:
-            a.emit(isa.mov(14, ABI.frame_pointer))
-            a.emit(isa.pop(ABI.frame_pointer))
+            self.release_frame(frame)
         for register in reversed(saved_registers):
             a.emit(isa.pop(register))
         if saves_link:
@@ -1272,43 +1460,46 @@ class Backend:
             self.function(f)
         if self.needs_stack_overflow:
             a.label("_stack_overflow")
-            overflow_loop = self.unique()
-            a.branch("jmp", overflow_loop)
-            a.label(overflow_loop)
-            a.branch("jmp", "_stack_overflow")
-        text_size = len(a.code)
-        for section in ("rodata", "data"):
-            for g in self.module.globals:
-                if g.section != section:
-                    continue
-                a.emit_data(bytes(align_up(len(a.code), g.symbol.type.align) - len(a.code)))
-                a.label(g.symbol.key)
-                a.emit_data(g.data)
-        # Relax branches/calls before assigning addresses to reservations that
-        # live immediately after the serialized image.
-        data_size = len(a.code) - text_size
-        a.relax_controls()
-        text_size = len(a.code) - data_size
-        virtual_end = len(a.code)
+            if self.target.strict_isa:
+                a.branch("jmp", "_stack_overflow")
+            else:
+                a.emit(isa.halt())
+        data = [
+            g for section in ("rodata", "data") for g in self.module.globals
+            if g.section == section
+        ]
         bss = self.bss_globals()
-        if bss:
-            virtual_end = align_up(
-                virtual_end, max(4, max(g.symbol.type.align for g in bss))
-            )
-            a.labels["@bss.start"] = virtual_end
-        for g in bss:
-            virtual_end = align_up(virtual_end, g.symbol.type.align)
-            a.labels[g.symbol.key] = virtual_end
-            virtual_end += len(g.data)
-        if bss:
-            virtual_end = align_up(virtual_end, 4)
-            a.labels["@bss.end"] = virtual_end
-        if self.needs_heap_start():
-            a.labels["__dyn_heap_start"] = virtual_end
-            # PIC images may load at any byte address, so reserve the largest
-            # possible gap introduced by runtime four-byte alignment.
-            virtual_end += 3
-        a.finish()
+        bss_alignment = max((g.symbol.type.align for g in bss), default=4)
+        needs_heap = self.needs_heap_start()
+
+        def static_layout(text_size):
+            labels = {}
+            end = text_size
+            for g in data:
+                end = align_up(end, g.symbol.type.align)
+                labels[g.symbol.key] = end
+                end += len(g.data)
+            if bss:
+                end = align_up(end, max(4, bss_alignment))
+                labels["@bss.start"] = end
+                for g in bss:
+                    end = align_up(end, g.symbol.type.align)
+                    labels[g.symbol.key] = end
+                    end += len(g.data)
+                end = align_up(end, 4)
+                labels["@bss.end"] = end
+            if needs_heap:
+                labels["__dyn_heap_start"] = end
+                # Allow up to three bytes for runtime heap alignment.
+                end += 3
+            return labels, end
+
+        a.finish(lambda text_size: static_layout(text_size)[0])
+        text_size = len(a.code)
+        _, virtual_end = static_layout(text_size)
+        for g in data:
+            a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
+            a.emit_data(g.data)
         for g in self.module.globals:
             for offset, symbol, addend in g.relocations:
                 if symbol not in a.labels:
@@ -1336,8 +1527,8 @@ class Backend:
             for k, v in a.labels.items()
         }
         image = Image(bytes(a.code), symbols, self.target, self.frames)
-        if self.target.preset == "assembly":
-            image.assembly = render_assembly(image, text_size, a.control_targets)
+        if self.target.lowering == "asm":
+            image.assembly = render_assembly(image, text_size, a.control_targets, a.link_targets)
         elif self.target.strict_isa:
             for _ in decode_text(image.binary[:text_size], self.target):
                 pass

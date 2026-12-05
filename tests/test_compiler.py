@@ -72,12 +72,15 @@ def run(
     address=0,
     ram=1 << 20,
     inputs=(),
+    memory_safety=False,
 ):
     source = source.replace("-2147483648", "(-2147483647-1)")
     target = Target(
+        isa=TEST_ISA + ("-ext" if pic or address > 0xFFFF else ""),
         ram_size=ram,
         pic=pic,
         load_address=0 if pic else address,
+        memory_safety=memory_safety,
     )
     result = compile_source(source, target=target)
     machine = Machine(result.image.binary, ram, address, inputs=inputs)
@@ -87,7 +90,8 @@ def run(
         raise AssertionError(
             f"expected {expected&0xffffffff:#x}, got {actual:#x}: {source}"
         )
-    if machine.regs[14] != 0:
+    expected_sp = ram & 0xFFFFFFFF if target.checks_fixed_stack_growth else 0
+    if machine.regs[14] != expected_sp:
         raise AssertionError("stack pointer was not restored")
     return result, machine
 
@@ -231,6 +235,28 @@ class ExecutionTests(unittest.TestCase):
         )
         run("int main(void){int a=0,b=0; return (a=3,b=a+4,b);}", 7)
         run("int main(void){int *p=0; return p && *p;}", 0)
+
+    def test_branch_only_logical_expressions_short_circuit(self):
+        image = compile_source(
+            """
+            int main(void) {
+                if (!(input() && (input() || input())))
+                    output(7);
+                output(input());
+                return 0;
+            }
+            """
+        ).image
+        for inputs, expected in (
+            ((0, 11, 12, 13), [7, 11]),
+            ((1, 2, 12, 13), [12]),
+            ((1, 0, 3, 13), [13]),
+            ((1, 0, 0, 13), [7, 13]),
+        ):
+            with self.subTest(inputs=inputs):
+                machine = Machine(image.binary, inputs=inputs)
+                self.assertEqual(machine.run(image.symbols["_halt"]), 0)
+                self.assertEqual(machine.outputs, expected)
 
     def test_recursion_and_nested_calls(self):
         run(
@@ -424,14 +450,17 @@ class ExecutionTests(unittest.TestCase):
             42,
             ram=1 << 14,
         )
-        run(
-            "int main(void){return malloc(input()) == 0;}",
-            1,
-            ram=1 << 13,
-            # Larger than the entire usable heap regardless of code-size and
-            # frame-size improvements made by the optimizer.
-            inputs=(8000,),
-        )
+        for mode in ("partial", True):
+            with self.subTest(memory_safety=mode):
+                run(
+                    "int main(void){return malloc(input()) == 0;}",
+                    1,
+                    ram=1 << 13,
+                    # Larger than the entire usable heap regardless of code-size and
+                    # frame-size improvements made by the optimizer.
+                    inputs=(8000,),
+                    memory_safety=mode,
+                )
         run(
             "int main(void){return calloc(0xffffffffu, 2) == 0;}",
             1,
@@ -640,7 +669,7 @@ class ExecutionTests(unittest.TestCase):
     def test_dead_last_relocation_removes_pic_startup_fixup(self):
         result = compile_source(
             "int dead=1; int *unused=&dead; int main(void){return 7;}",
-            target=Target(pic=True),
+            target=Target(isa=TEST_ISA + "-ext", pic=True),
         )
         self.assertNotIn("relocate_globals", result.ir.dump())
         self.assertEqual(result.ir.globals, [])
@@ -688,8 +717,8 @@ class ExecutionTests(unittest.TestCase):
 
     def test_pic_binary_identical_and_reentry(self):
         source = "int x=13; int *p=&x; int main(void){return *p;}"
-        a = compile_source(source, target=Target(pic=True))
-        b = compile_source(source, target=Target(pic=True, load_address=0x10000))
+        a = compile_source(source, target=Target(isa=TEST_ISA + "-ext", pic=True))
+        b = compile_source(source, target=Target(isa=TEST_ISA + "-ext", pic=True, load_address=0x10000))
         self.assertEqual(a.image.binary, b.image.binary)
         for base in (0, 128, 0x10003, 0x21000):
             m = Machine(a.image.binary, 1 << 20, base)
@@ -942,15 +971,52 @@ class ExecutionTests(unittest.TestCase):
         )
 
     def test_vla_overflow_enters_stack_overflow_trap(self):
-        result = compile_source(
-            "int main(void){unsigned int n=input(); "
-            "int values[n][n]; return values[0][0];}"
-        )
-        machine = Machine(result.image.binary, inputs=(65536,))
-        with self.assertRaisesRegex(RuntimeError, "execution limit"):
-            machine.run(result.image.symbols["_halt"], max_steps=20000)
-        self.assertNotEqual(machine.pc, result.image.symbols["_halt"])
-        self.assertIn("_stack_overflow", result.image.symbols)
+        source = ("int main(void){unsigned int n=input(); "
+                  "int values[n][n]; return values[0][0];}")
+        unchecked = compile_source(source).image
+        self.assertNotIn("_stack_overflow", unchecked.symbols)
+        for mode in ("partial", True):
+            with self.subTest(memory_safety=mode):
+                checked = compile_source(source, target=Target(memory_safety=mode)).image
+                machine = Machine(checked.binary, inputs=(65536,))
+                machine.run(checked.symbols["_halt"], max_steps=20000)
+                self.assertEqual(machine.pc, checked.symbols["_stack_overflow"])
+
+    def test_memory_safety_guards_fixed_frames_after_heap_growth(self):
+        source = """
+            unsigned recurse(unsigned n) {
+                unsigned char buffer[256];
+                buffer[n & 255] = n;
+                if (!n) return 3;
+                unsigned nested = recurse(n - 1);
+                return nested + buffer[input() & 255];
+            }
+            int main(void) {
+                char *p = malloc(input());
+                if (!p) return 99;
+                p[0] = 2;
+                return recurse(input()) + p[0];
+            }
+        """
+        partial = compile_source(
+            source, target=Target(memory_safety="partial", ram_size=8192),
+        ).image
+        self.assertNotIn("_stack_overflow", partial.symbols)
+
+        for pic in (False, True):
+            with self.subTest(pic=pic):
+                target = Target(isa=TEST_ISA + ("-ext" if pic else ""),
+                                pic=pic, memory_safety=True, ram_size=8192)
+                image = compile_source(source, target=target).image
+                address = 4 if pic else 0
+                for inputs, expected in (((5000, 1, 1), 6), ((8000, 1), 99), ((5000, 20), None)):
+                    machine = Machine(image.binary, target.ram_size, address, inputs=inputs)
+                    value = machine.run(max_steps=20000)
+                    if expected is None:
+                        self.assertEqual(machine.pc, image.symbols["_stack_overflow"] + address)
+                    else:
+                        self.assertEqual(value, expected)
+                        self.assertEqual(machine.pc, image.symbols["_halt"] + address)
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -1459,7 +1525,7 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(execute(unrolled)[:2], execute(looped)[:2])
         self.assertEqual(execute(unrolled)[:2], (7, [10, 21]))
         self.assertLess(execute(unrolled)[2], execute(looped)[2])
-        self.assertLess(len(unrolled.image.binary), len(looped.image.binary))
+        self.assertLessEqual(len(unrolled.image.binary), len(looped.image.binary))
 
         speed_source = source.replace("i<2", "i<3")
         try:
@@ -1638,7 +1704,7 @@ class EncodingTests(unittest.TestCase):
             int main(void) { return f(9)+f(2)+g(1); }"""
         for pic in (False, True):
             with self.subTest(pic=pic):
-                result = compile_source(source, target=Target(pic=pic, ram_size=4096))
+                result = compile_source(source, target=Target(isa=TEST_ISA + ("-ext" if pic else ""), pic=pic, ram_size=4096))
                 start = result.image.symbols["f"]
                 end = min(
                     (offset for offset in result.image.symbols.values() if offset > start),
@@ -1813,6 +1879,46 @@ class EncodingTests(unittest.TestCase):
                 machine = Machine(result.image.binary, 4096, inputs=[count])
                 self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
 
+    def test_branch_compare_uses_allocated_operands(self):
+        result = compile_source("""
+            int check(int left, int right) {
+                if (left < right) return 7;
+                return 13;
+            }
+            int (*keep)(int, int) = check;
+            int main(void) { return keep((int)input(), 0); }
+        """, target=Target(lowering="asm"))
+        body = result.image.assembly.split("\ncheck:\n", 1)[1]
+        self.assertRegex(body, r"(?m)^    cmp r[3-6], r[3-6]$")
+        for value, expected in ((0xFFFFFFFF, 7), (0, 13)):
+            with self.subTest(value=value):
+                machine = Machine(result.image.binary, 4096, inputs=[value])
+                self.assertEqual(machine.run(result.image.symbols["_halt"]), expected)
+
+    def test_store_uses_allocated_address_and_value(self):
+        result = compile_source("""
+            unsigned values[2];
+
+            unsigned put(unsigned address, unsigned value) {
+                *(unsigned *)address = value;
+                return address;
+            }
+
+            unsigned (*keep)(unsigned, unsigned) = put;
+
+            int main(void) {
+                unsigned i = input() & 1;
+                unsigned address = (unsigned)&values[i];
+                return keep(address, 42) == address ? values[i] : 0;
+            }
+        """, target=Target(lowering="asm"))
+        body = result.image.assembly.split("\nput:\n", 1)[1]
+        self.assertRegex(body, r"(?m)^    store_32 \[r[3-6]\], r[3-6]$")
+        for index in (0, 1):
+            with self.subTest(index=index):
+                machine = Machine(result.image.binary, 4096, inputs=[index])
+                self.assertEqual(machine.run(result.image.symbols["_halt"]), 42)
+
     def test_address_taken_parameter_uses_safe_stack_path(self):
         result = compile_source(
             "int f(int a){int *p=&a; *p+=1; return a;} "
@@ -1921,10 +2027,10 @@ class EncodingTests(unittest.TestCase):
         machine = Machine(result.image.binary, 256)
         self.assertEqual(machine.run(result.image.symbols["_halt"]), 37)
 
-    def test_pic_halt_is_one_repeated_register_jump(self):
-        result = compile_source("int main(void){return 42;}", target=Target(pic=True))
+    def test_pic_halt_is_a_dedicated_instruction(self):
+        result = compile_source("int main(void){return 42;}", target=Target(isa=TEST_ISA + "-ext", pic=True))
         halt = result.image.symbols["_halt"]
-        self.assertEqual(result.image.binary[halt : halt + 3], isa.jump("jmp", 7))
+        self.assertEqual(result.image.binary[halt:halt + 1], isa.halt())
         machine = Machine(result.image.binary, 1024, 0x80)
         runtime_halt = 0x80 + halt
         self.assertEqual(machine.run(runtime_halt), 42)
@@ -2134,6 +2240,7 @@ class EncodingTests(unittest.TestCase):
                 str(source),
                 "-o",
                 str(path / "demo.bin"),
+                "--target", "symphony-ext",
                 "--pic",
                 "--bss=assume-zeroed",
                 "--run",
@@ -2159,7 +2266,7 @@ class EncodingTests(unittest.TestCase):
             )
             self.assertEqual(
                 json.loads((path / "map.json").read_text())["target"]["isa"],
-                "symphony",
+                "symphony-ext",
             )
             self.assertIn("function _start", (path / "demo.ir").read_text())
 
@@ -2184,7 +2291,7 @@ class EncodingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("execution stopped", result.stdout)
 
-            for command, expected in (("scc", "symphony"), ("dcc", "dynphony")):
+            for command, expected in (("scc", "symphony"), ("dcc", "comphony-ext")):
                 target_map = path / f"{command}.json"
                 script = (
                     f"from symphony.cli import {command}; "

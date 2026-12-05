@@ -4,7 +4,21 @@
 /* Configuration                                                             */
 /* ========================================================================= */
 
+#ifdef QUICKSORT_FIXED_62
+#undef SCREEN_SETTING
+#define SCREEN_SETTING 62u
+typedef unsigned char bar_value;
+#else
+#ifndef SCREEN_SETTING
 #define SCREEN_SETTING 255u
+#endif
+#ifndef QUICKSORT_VALUE_TYPE
+#define QUICKSORT_VALUE_TYPE unsigned short
+#endif
+typedef QUICKSORT_VALUE_TYPE bar_value;
+
+#endif
+
 #define WIDTH       (4u * (SCREEN_SETTING + 1u))
 #define HEIGHT      (3u * (SCREEN_SETTING + 1u))
 #define PIXEL_COUNT (WIDTH * HEIGHT)
@@ -52,139 +66,141 @@
 /* Constants                                                                 */
 /* ========================================================================= */
 
-#define NO_INDEX 0xFFFFFFFFu
+#define NO_INDEX ELEMENT_COUNT
 
 /* ========================================================================= */
 /* Data                                                                      */
 /* ========================================================================= */
 
-static unsigned int values[ELEMENT_COUNT];
+/* Precomputed with the same xorshift32 Fisher-Yates shuffle used below. */
+#if defined(QUICKSORT_FIXED_62)
+static bar_value values[ELEMENT_COUNT] = {
+    137, 36, 127, 221, 197, 225, 205, 12, 173, 8, 122, 202, 159, 130, 9, 62,
+    24, 238, 81, 204, 92, 162, 37, 232, 104, 13, 45, 128, 252, 84, 111, 103,
+    18, 72, 102, 239, 217, 31, 227, 181, 106, 149, 52, 219, 68, 40, 123, 39,
+    89, 109, 63, 112, 226, 220, 250, 244, 216, 234, 58, 118, 156, 78, 70, 185,
+    199, 87, 163, 171, 176, 198, 138, 15, 77, 228, 17, 5, 148, 21, 172, 11,
+    65, 192, 85, 66, 158, 10, 54, 174, 4, 49, 150, 97, 246, 98, 155, 195,
+    194, 237, 243, 23, 215, 64, 38, 107, 231, 154, 61, 7, 60, 30, 184, 189,
+    50, 177, 151, 99, 140, 2, 117, 144, 76, 153, 94, 26, 56, 20, 223, 44,
+    182, 19, 164, 212, 187, 229, 83, 91, 249, 33, 27, 247, 168, 175, 230, 41,
+    67, 46, 32, 145, 22, 35, 114, 14, 242, 209, 29, 34, 74, 69, 3, 191,
+    28, 42, 179, 222, 90, 135, 206, 186, 16, 125, 110, 251, 113, 196, 165, 53,
+    73, 157, 210, 121, 136, 188, 190, 236, 126, 240, 25, 248, 120, 141, 55, 57,
+    169, 166, 133, 95, 207, 79, 132, 142, 71, 208, 211, 170, 214, 167, 82, 134,
+    119, 146, 80, 143, 178, 129, 116, 213, 124, 1, 233, 245, 105, 51, 100, 101,
+    59, 147, 180, 43, 203, 47, 183, 96, 75, 218, 108, 235, 200, 131, 86, 193,
+    160, 201, 139, 152, 48, 88, 161, 241, 93, 115, 224, 6,
+};
+#elif SCREEN_SETTING == 64u
+static bar_value values[ELEMENT_COUNT] = {
+    68, 62, 135, 199, 190, 21, 51, 198, 76, 254, 244, 4, 219, 157, 39, 34,
+    5, 185, 255, 224, 173, 12, 29, 7, 123, 46, 105, 101, 158, 142, 155, 96,
+    223, 91, 129, 52, 245, 112, 164, 182, 218, 215, 100, 228, 71, 152, 153, 86,
+    202, 240, 25, 163, 103, 102, 84, 227, 169, 117, 133, 120, 72, 222, 203, 38,
+    154, 186, 213, 58, 45, 226, 217, 209, 54, 225, 26, 160, 180, 75, 67, 139,
+    172, 113, 110, 260, 43, 258, 214, 83, 2, 141, 236, 10, 216, 14, 18, 97,
+    212, 37, 170, 151, 22, 32, 145, 33, 24, 8, 106, 192, 248, 42, 82, 239,
+    128, 66, 247, 194, 44, 74, 17, 57, 47, 93, 197, 87, 50, 48, 36, 121,
+    15, 119, 249, 6, 90, 242, 85, 178, 79, 175, 111, 238, 181, 208, 28, 107,
+    127, 77, 211, 140, 146, 78, 95, 183, 177, 118, 59, 53, 114, 69, 134, 250,
+    162, 235, 241, 237, 143, 174, 138, 159, 246, 92, 70, 220, 136, 257, 27, 253,
+    116, 230, 144, 9, 156, 204, 193, 188, 243, 221, 1, 207, 13, 252, 81, 229,
+    161, 11, 179, 132, 150, 125, 64, 89, 259, 80, 184, 131, 201, 231, 61, 94,
+    251, 148, 130, 122, 124, 23, 232, 126, 176, 56, 30, 234, 187, 195, 99, 205,
+    200, 19, 166, 168, 210, 165, 55, 149, 206, 63, 256, 147, 167, 233, 189, 16,
+    104, 196, 65, 115, 73, 191, 40, 41, 109, 171, 20, 108, 88, 60, 3, 137,
+    31, 35, 49, 98,
+};
+#elif SCREEN_SETTING == 255u
+static bar_value values[ELEMENT_COUNT] = {
+    504, 706, 227, 810, 576, 755, 276, 510, 119, 452, 637, 819, 313, 816, 432, 343,
+    191, 469, 270, 873, 376, 534, 788, 35, 446, 946, 235, 1014, 588, 742, 240, 135,
+    985, 341, 736, 934, 459, 125, 436, 554, 895, 223, 388, 421, 107, 572, 330, 670,
+    458, 644, 430, 297, 911, 642, 249, 900, 397, 713, 274, 771, 661, 765, 770, 522,
+    1015, 34, 898, 583, 975, 871, 747, 27, 707, 372, 927, 347, 721, 114, 830, 406,
+    243, 129, 171, 161, 999, 888, 24, 305, 64, 875, 319, 168, 936, 152, 508, 778,
+    734, 288, 396, 738, 257, 693, 671, 518, 116, 797, 115, 336, 369, 557, 33, 752,
+    360, 74, 315, 912, 845, 594, 175, 740, 970, 466, 556, 590, 162, 8, 645, 101,
+    104, 43, 252, 943, 96, 9, 62, 480, 858, 532, 996, 14, 291, 184, 353, 890,
+    715, 497, 403, 989, 156, 310, 417, 906, 853, 769, 805, 483, 148, 751, 419, 205,
+    536, 647, 91, 804, 859, 258, 565, 487, 36, 696, 209, 611, 803, 285, 604, 939,
+    167, 3, 316, 882, 879, 423, 259, 1012, 279, 555, 311, 31, 61, 245, 256, 294,
+    654, 777, 712, 6, 783, 499, 613, 954, 164, 49, 20, 144, 533, 139, 627, 434,
+    869, 544, 826, 979, 374, 866, 618, 812, 694, 749, 697, 733, 38, 926, 988, 301,
+    848, 560, 375, 795, 582, 371, 333, 364, 758, 541, 636, 87, 105, 355, 726, 932,
+    71, 412, 735, 728, 94, 331, 296, 179, 800, 248, 548, 234, 828, 308, 744, 88,
+    801, 1013, 180, 224, 872, 609, 782, 488, 193, 501, 255, 448, 212, 7, 18, 281,
+    261, 562, 629, 780, 773, 802, 217, 103, 196, 619, 833, 653, 547, 486, 692, 667,
+    426, 794, 1022, 280, 314, 903, 410, 581, 237, 260, 136, 824, 612, 542, 846, 666,
+    878, 391, 750, 953, 90, 575, 984, 132, 77, 746, 574, 304, 601, 552, 796, 2,
+    573, 930, 815, 1004, 153, 302, 695, 474, 16, 933, 439, 19, 563, 904, 37, 665,
+    326, 768, 599, 580, 328, 974, 481, 431, 323, 400, 189, 95, 919, 818, 731, 334,
+    835, 48, 743, 598, 349, 278, 634, 966, 299, 324, 429, 511, 254, 29, 929, 23,
+    664, 787, 93, 614, 725, 700, 393, 813, 30, 402, 708, 26, 540, 13, 520, 691,
+    990, 22, 968, 861, 32, 570, 615, 928, 876, 173, 657, 517, 85, 703, 640, 860,
+    568, 58, 485, 250, 232, 811, 265, 335, 467, 151, 909, 793, 737, 157, 52, 271,
+    679, 870, 596, 982, 422, 705, 698, 1001, 855, 506, 963, 539, 287, 73, 225, 386,
+    981, 893, 839, 881, 246, 600, 472, 897, 1019, 468, 832, 720, 537, 140, 418, 799,
+    98, 230, 166, 739, 817, 451, 922, 356, 25, 760, 851, 940, 126, 643, 896, 366,
+    639, 380, 722, 182, 414, 668, 221, 603, 672, 680, 238, 745, 516, 1007, 1009, 272,
+    546, 589, 814, 993, 65, 592, 889, 178, 147, 957, 699, 207, 965, 687, 81, 66,
+    461, 681, 228, 938, 306, 204, 100, 806, 435, 867, 606, 449, 339, 709, 651, 215,
+    956, 492, 529, 425, 262, 440, 484, 978, 655, 585, 332, 885, 854, 490, 84, 762,
+    551, 998, 102, 776, 170, 683, 368, 677, 169, 868, 351, 216, 390, 99, 1021, 791,
+    704, 321, 17, 756, 831, 218, 834, 626, 165, 263, 427, 267, 190, 997, 352, 188,
+    200, 967, 732, 669, 428, 174, 72, 42, 905, 247, 214, 433, 47, 121, 183, 685,
+    1016, 404, 298, 50, 361, 266, 628, 674, 621, 1005, 500, 686, 241, 176, 754, 309,
+    931, 593, 980, 86, 498, 512, 1023, 477, 972, 921, 108, 986, 892, 964, 453, 836,
+    284, 571, 955, 995, 959, 578, 365, 424, 917, 442, 325, 842, 543, 111, 377, 405,
+    320, 591, 723, 779, 660, 300, 342, 937, 307, 827, 862, 798, 682, 808, 624, 465,
+    387, 837, 220, 566, 68, 1010, 994, 527, 416, 949, 962, 761, 894, 149, 675, 80,
+    70, 632, 192, 194, 444, 437, 76, 616, 822, 524, 741, 408, 478, 389, 992, 559,
+    781, 118, 944, 185, 198, 821, 942, 515, 684, 856, 57, 916, 367, 701, 124, 656,
+    78, 840, 908, 724, 961, 509, 244, 251, 445, 623, 689, 659, 883, 210, 67, 160,
+    202, 28, 983, 550, 901, 1003, 282, 131, 915, 145, 825, 941, 820, 631, 295, 625,
+    530, 924, 607, 918, 676, 507, 441, 460, 951, 292, 1024, 652, 213, 838, 1, 63,
+    199, 503, 348, 528, 120, 757, 222, 549, 363, 714, 991, 913, 385, 359, 523, 345,
+    337, 40, 338, 785, 521, 470, 158, 138, 774, 1017, 772, 39, 123, 264, 945, 229,
+    177, 662, 658, 525, 350, 362, 159, 564, 673, 864, 887, 253, 935, 454, 923, 531,
+    97, 394, 378, 283, 117, 587, 977, 290, 545, 82, 384, 663, 44, 973, 464, 413,
+    717, 513, 710, 844, 226, 399, 112, 702, 5, 711, 354, 411, 275, 150, 476, 789,
+    849, 1011, 786, 231, 950, 286, 358, 884, 482, 790, 910, 450, 491, 553, 407, 370,
+    479, 952, 880, 608, 729, 236, 381, 438, 920, 457, 130, 303, 886, 505, 383, 69,
+    41, 181, 133, 567, 775, 865, 852, 690, 357, 610, 60, 902, 633, 75, 969, 635,
+    495, 638, 577, 197, 863, 971, 137, 767, 154, 496, 327, 329, 110, 420, 155, 759,
+    493, 12, 535, 317, 15, 471, 219, 79, 208, 538, 764, 617, 318, 841, 874, 322,
+    21, 494, 561, 56, 948, 473, 340, 475, 947, 766, 650, 127, 784, 823, 142, 688,
+    558, 716, 10, 829, 312, 122, 51, 401, 239, 187, 1002, 46, 346, 143, 4, 718,
+    641, 293, 646, 395, 502, 382, 597, 455, 602, 907, 976, 1018, 1006, 579, 273, 925,
+    269, 203, 201, 141, 289, 519, 960, 605, 128, 526, 463, 268, 753, 1020, 211, 344,
+    514, 379, 622, 489, 748, 648, 958, 55, 277, 109, 106, 630, 89, 242, 649, 398,
+    462, 59, 456, 586, 807, 206, 186, 727, 792, 233, 899, 409, 415, 11, 730, 392,
+    914, 83, 877, 45, 987, 1000, 857, 447, 843, 595, 53, 584, 809, 54, 850, 163,
+    113, 763, 146, 373, 92, 891, 443, 1008, 172, 620, 719, 569, 134, 847, 195, 678,
+};
+#else
+static bar_value values[ELEMENT_COUNT];
+#endif
 static unsigned int framebuffer[2][PIXEL_COUNT];
 
-#define FINALIZED_WORD_COUNT ((ELEMENT_COUNT + 31u) / 32u)
-static unsigned int finalized[FINALIZED_WORD_COUNT];
+struct ColumnState {
+    unsigned int height_quarters;
+    unsigned int color;
+};
 
-/* ========================================================================= */
-/* Anti-aliasing lookup tables                                               */
-/* ========================================================================= */
+/* Each buffer has its own history. Zero height represents an untouched column. */
+static struct ColumnState rendered_columns[2][ELEMENT_COUNT];
 
-#if ANTIALIAS_TOP
-static unsigned int aa_normal[256];
-static unsigned int aa_scan[256];
-static unsigned int aa_boundary[256];
-static unsigned int aa_pivot[256];
-static unsigned int aa_swap[256];
-
-static unsigned int scale_color(
-    unsigned int color,
-    unsigned int coverage
-)
-{
-    unsigned int r;
-    unsigned int g;
-    unsigned int b;
-    r =
-        ((color >> 24) & 255u)
-        * coverage
-        >> 8;
-    g =
-        ((color >> 16) & 255u)
-        * coverage
-        >> 8;
-    b =
-        ((color >> 8) & 255u)
-        * coverage
-        >> 8;
-    return
-          (r << 24)
-        | (g << 16)
-        | (b << 8);
-}
-
-static void initialize_aa_table(
-    unsigned int *table,
-    unsigned int color
-)
-{
-    unsigned int i;
-    i = 0u;
-    while (i < 256u) {
-        table[i] =
-            scale_color(
-                color,
-                i
-            );
-        i += 1u;
-    }
-}
-
-static void initialize_aa(void)
-{
-    initialize_aa_table(
-        aa_normal,
-        COLOR_NORMAL
-    );
-    initialize_aa_table(
-        aa_scan,
-        COLOR_SCAN
-    );
-    initialize_aa_table(
-        aa_boundary,
-        COLOR_BOUNDARY
-    );
-    initialize_aa_table(
-        aa_pivot,
-        COLOR_PIVOT
-    );
-    initialize_aa_table(
-        aa_swap,
-        COLOR_SWAP
-    );
-}
-
-static unsigned int partial_color(
-    unsigned int color,
-    unsigned int coverage
-)
-{
-    if (color == COLOR_NORMAL)
-        return aa_normal[coverage];
-    if (color == COLOR_SCAN)
-        return aa_scan[coverage];
-    if (color == COLOR_BOUNDARY)
-        return aa_boundary[coverage];
-    if (color == COLOR_PIVOT)
-        return aa_pivot[coverage];
-    if (color == COLOR_SWAP)
-        return aa_swap[coverage];
-    return scale_color(
-        color,
-        coverage
-    );
-}
-
-#endif
-
-/* ========================================================================= */
-/* RNG                                                                       */
-/* ========================================================================= */
-
-static unsigned int rng_state = RANDOM_SEED;
-
-static unsigned int xorshift32(void)
-{
-    unsigned int x;
-    x = rng_state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    rng_state = x;
-    return x;
-}
+/* Zero means the normal color. Nonzero entries hold its XOR delta. */
+static unsigned int finalized_color[ELEMENT_COUNT];
 
 /* ========================================================================= */
 /* Array initialization                                                      */
 /* ========================================================================= */
+
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+static unsigned int rng_state = RANDOM_SEED;
 
 static void initialize_values(void)
 {
@@ -199,232 +215,237 @@ static void initialize_values(void)
 
 static void shuffle_values(void)
 {
-    unsigned int i;
-    unsigned int j;
-    unsigned int tmp;
-    i =
-        ELEMENT_COUNT - 1u;
-    while (i > 0u) {
-        j =
-            xorshift32()
-            % (i + 1u);
-        tmp =
-            values[i];
-        values[i] =
-            values[j];
-        values[j] =
-            tmp;
-        i -= 1u;
+    unsigned int length = ELEMENT_COUNT;
+    unsigned int state = rng_state;
+
+    while (length > 1u) {
+        unsigned int remainder;
+        unsigned int divisor;
+        bar_value saved;
+        unsigned int last = length - 1u;
+
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+
+        /* On Symphony there is no hardware remainder. Align the positive
+         * divisor before subtracting. The half-width bound avoids overflow. */
+        remainder = state;
+        if (remainder >= length) {
+            unsigned int half = remainder >> 1;
+            divisor = length;
+            while (divisor <= half)
+                divisor <<= 1;
+            do {
+                if (remainder >= divisor)
+                    remainder -= divisor;
+                divisor >>= 1;
+            } while (divisor >= length);
+        }
+
+        saved = values[last];
+        values[last] = values[remainder];
+        values[remainder] = saved;
+        length = last;
     }
+
+    rng_state = state;
 }
+#endif
 
 /* ========================================================================= */
 /* Rendering                                                                 */
 /* ========================================================================= */
 
+#if ANTIALIAS_TOP
+/* Fractions are in quarters. Masks keep the packed RGB lanes independent. */
+static unsigned int quarter_color(unsigned int color, unsigned int quarters)
+{
+    unsigned int quarter = (color >> 2) & 0x3F3F3F00u;
+    unsigned int half;
+    if (quarters == 1u)
+        return quarter;
+
+    half = (color >> 1) & 0x7F7F7F00u;
+    if (quarters == 2u)
+        return half;
+
+    /* floor(3*c/4) is floor(c/2) + floor(c/4) plus one for c mod 4 == 3. */
+    return half + quarter + (color & (color >> 1) & 0x01010100u);
+}
+#endif
+
+/* The target uses 32-bit byte addresses. Keeping the cursor as an integer
+ * lets it advance after the last store without forming an out-of-bounds
+ * pointer, and exposes constant byte offsets directly to the backend. */
+#define ROW_BYTES (WIDTH * 4u)
+
+/* Power-of-two strides lower to shifts. Precompute other strides once
+ * to avoid software multiplication in every column draw. */
+#if (ROW_BYTES & (ROW_BYTES - 1u)) != 0
+static unsigned int row_offsets[HEIGHT + 1u];
+#define ROW_OFFSET(rows) (row_offsets[(rows)])
+#else
+#define ROW_OFFSET(rows) ((rows) * ROW_BYTES)
+#endif
+
+#if HEIGHT >= 128u
+#define SOLID_BLOCK_ROWS 32u
+#else
+#define SOLID_BLOCK_ROWS 4u
+#endif
+
+/* Keep the address advancing through the unrolled fill. */
+#define STORE_FOUR_ROWS(address, color) \
+    do { \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+        *(unsigned int *)(address) = (color); \
+        (address) += ROW_BYTES; \
+    } while (0)
+
 static void draw_column(
-    unsigned int *buffer,
+    unsigned int buffer,
     unsigned int x,
     unsigned int color
 )
 {
-    unsigned int y;
-    unsigned int offset;
+    /* HEIGHT/WIDTH is exactly 3/4 for every SCREEN_SETTING. */
+    unsigned int value = values[x];
+    unsigned int height_quarters = (value << 1) + value;
+#if (ELEMENT_COUNT & (ELEMENT_COUNT - 1u)) == 0
+    struct ColumnState *columns = rendered_columns[buffer];
+#else
+    struct ColumnState *columns = buffer ? rendered_columns[1] : rendered_columns[0];
+#endif
+    struct ColumnState *cached = &columns[x];
+    unsigned int old_height = cached->height_quarters;
+
+    if (old_height == height_quarters) {
+        if (cached->color == color)
+            return;
+    }
+
+    cached->height_quarters = height_quarters;
+    cached->color = color;
 
 #if ANTIALIAS_TOP
-    unsigned int scaled;
-    unsigned int height;
-    unsigned int fraction;
-    unsigned int first_full_row;
-
-    /*
-     * Height in Q8 fixed point.
-     *
-     * Example:
-     *
-     *     123.75 pixels
-     *
-     * becomes:
-     *
-     *     height   = 123
-     *     fraction = 192
-     */
-
-    scaled =
-        (
-            values[x]
-            * HEIGHT
-            * 256u
-        )
-        / WIDTH;
-    height =
-        scaled >> 8;
-    fraction =
-        scaled & 255u;
-    first_full_row =
-        HEIGHT - height;
-    y =
-        0u;
-    offset =
-        x;
-
-    /*
-     * Black region above bar.
-     *
-     * If there is a fractional pixel, leave one row immediately
-     * above the fully covered region for it.
-     */
-
-    if (fraction != 0u) {
-        while (
-            y
-            <
-            first_full_row - 1u
-        ) {
-            buffer[offset] =
-                COLOR_BACKGROUND;
-            offset += WIDTH;
-            y += 1u;
-        }
-
-        /*
-         * Fractionally covered top pixel.
-         */
-
-        buffer[offset] =
-            partial_color(
-                color,
-                fraction
-            );
-        offset += WIDTH;
-        y += 1u;
-    }
-    else {
-        while (y < first_full_row) {
-            buffer[offset] =
-                COLOR_BACKGROUND;
-            offset += WIDTH;
-            y += 1u;
-        }
-    }
-
-    /*
-     * Fully covered pixels.
-     */
-
-    while (y < HEIGHT) {
-        buffer[offset] =
-            color;
-        offset += WIDTH;
-        y += 1u;
-    }
-
+    unsigned int covered_rows = (height_quarters + 3u) >> 2;
+    unsigned int old_covered_rows = (old_height + 3u) >> 2;
 #else
-    unsigned int height;
-    height =
-        (
-            values[x]
-            * HEIGHT
-        )
-        / WIDTH;
-    y =
-        0u;
-    offset =
-        x;
-    while (
-        y
-        <
-        HEIGHT - height
-    ) {
-        buffer[offset] =
-            COLOR_BACKGROUND;
-        offset += WIDTH;
-        y += 1u;
-    }
-
-    while (y < HEIGHT) {
-        buffer[offset] =
-            color;
-        offset += WIDTH;
-        y += 1u;
-    }
-
+    unsigned int covered_rows = height_quarters >> 2;
+    unsigned int old_covered_rows = old_height >> 2;
 #endif
+#if COLOR_BACKGROUND != 0
+    /* Untouched columns need a full background fill for nonblack backgrounds. */
+    if (old_height == 0u)
+        old_covered_rows = HEIGHT;
+#endif
+
+    /* Buffer is 0 or 1. Select the second frame offset without a multiply. */
+    unsigned int frame_offset = (0u - buffer) & (HEIGHT * ROW_BYTES);
+    unsigned int end = (unsigned int)framebuffer[0] + x * 4u
+        + frame_offset + HEIGHT * ROW_BYTES;
+    unsigned int top = end - ROW_OFFSET(covered_rows);
+
+    /* Clear the rows exposed by a shrinking bar. */
+    if (old_covered_rows > covered_rows) {
+        unsigned int address = end - ROW_OFFSET(old_covered_rows);
+        unsigned int clear_end = top - ROW_OFFSET((old_covered_rows - covered_rows) & 3u);
+        if (address != clear_end) {
+            do {
+                STORE_FOUR_ROWS(address, COLOR_BACKGROUND);
+            } while (address != clear_end);
+        }
+        if (address != top) {
+            do {
+                *(unsigned int *)address = COLOR_BACKGROUND;
+                address += ROW_BYTES;
+            } while (address != top);
+        }
+    }
+
+#if ANTIALIAS_TOP
+    unsigned int quarters = height_quarters & 3u;
+    if (quarters != 0u) {
+        *(unsigned int *)top = quarter_color(color, quarters);
+        top += ROW_BYTES;
+    }
+#endif
+
+    /* A group fits when its final row is strictly before end. */
+    unsigned int bulk_limit = end - (SOLID_BLOCK_ROWS - 1u) * ROW_BYTES;
+    if (top < bulk_limit) {
+        do {
+            STORE_FOUR_ROWS(top, color);
+#if SOLID_BLOCK_ROWS > 4u
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+            STORE_FOUR_ROWS(top, color);
+#endif
+        } while (top < bulk_limit);
+    }
+
+#if SOLID_BLOCK_ROWS > 4u
+    unsigned int group_limit = end - 3u * ROW_BYTES;
+    if (top < group_limit) {
+        do {
+            STORE_FOUR_ROWS(top, color);
+        } while (top < group_limit);
+    }
+#endif
+    if (top != end) {
+        do {
+            *(unsigned int *)top = color;
+            top += ROW_BYTES;
+        } while (top != end);
+    }
 }
 
-static void draw_all(
-    unsigned int *buffer
-)
+#undef STORE_FOUR_ROWS
+
+static void draw_all(unsigned int buffer)
 {
-    unsigned int x;
-    x =
-        0u;
-    while (x < ELEMENT_COUNT) {
-        draw_column(
-            buffer,
-            x,
-            COLOR_NORMAL
-        );
-        x += 1u;
-    }
+    for (unsigned int x = 0u; x < ELEMENT_COUNT; x += 1u)
+        draw_column(buffer, x, COLOR_NORMAL);
 }
 
 /* ========================================================================= */
 /* Finalized positions                                                       */
 /* ========================================================================= */
 
-static unsigned int is_finalized(
-    unsigned int index
-)
+static unsigned int base_color(unsigned int index)
 {
-    unsigned int word;
-    unsigned int mask;
-
-    word = index >> 5;
-    mask = 1u << (index & 31u);
-
-    return
-        (finalized[word] & mask)
-        != 0u;
+    return finalized_color[index] ^ COLOR_NORMAL;
 }
 
-static unsigned int base_color(
-    unsigned int index
-)
+static void mark_finalized(unsigned int index)
 {
-    if (is_finalized(index))
-        return COLOR_FINALIZED;
-
-    return COLOR_NORMAL;
-}
-
-static void mark_finalized(
-    unsigned int index
-)
-{
-    unsigned int word;
-    unsigned int mask;
-
-    word = index >> 5;
-    mask = 1u << (index & 31u);
-
-    if ((finalized[word] & mask) != 0u)
+    if (finalized_color[index] != 0u)
         return;
 
-    finalized[word] |= mask;
+    finalized_color[index] = COLOR_FINALIZED ^ COLOR_NORMAL;
 
     /*
      * Keep both framebuffers synchronized. A finalized bar is now part of
      * the persistent base image, not a temporary highlight.
      */
     draw_column(
-        framebuffer[0],
+        0u,
         index,
         COLOR_FINALIZED
     );
 
     draw_column(
-        framebuffer[1],
+        1u,
         index,
         COLOR_FINALIZED
     );
@@ -447,167 +468,88 @@ static unsigned int previous_highlight[2][3];
 /* Visualization                                                             */
 /* ========================================================================= */
 
-static void clear_previous_highlights(
-    unsigned int buffer_index
-)
-{
-    unsigned int i;
-    unsigned int x;
-    i =
-        0u;
-    while (i < 3u) {
-        x =
-            previous_highlight[
-                buffer_index
-            ][
-                i
-            ];
-        if (x != NO_INDEX) {
-            draw_column(
-                framebuffer[
-                    buffer_index
-                ],
-                x,
-                base_color(x)
-            );
-        }
-
-        i += 1u;
-    }
-}
-
-static void draw_highlight(
-    unsigned int buffer_index,
+static void restore_if_visible(
+    unsigned int buffer,
     unsigned int index,
-    unsigned int color
+    unsigned int h0,
+    unsigned int h1,
+    unsigned int h2
 )
 {
     if (index == NO_INDEX)
         return;
-    draw_column(
-        framebuffer[
-            buffer_index
-        ],
-        index,
-        color
-    );
+    if (index == h0)
+        return;
+    if (index == h1)
+        return;
+    if (index == h2)
+        return;
+
+    draw_column(buffer, index, base_color(index));
 }
+
+enum HighlightStyle {
+    SCAN_HIGHLIGHTS,
+    SWAP_HIGHLIGHTS,
+    FINAL_HIGHLIGHTS
+};
+
+static const unsigned int highlight_colors[][2] = {
+    { COLOR_SCAN, COLOR_BOUNDARY },
+    { COLOR_SWAP, COLOR_SWAP },
+    { COLOR_PIVOT, COLOR_SWAP }
+};
 
 static void visualize(
     unsigned int h0,
-    unsigned int c0,
     unsigned int h1,
-    unsigned int c1,
     unsigned int h2,
-    unsigned int c2,
-    unsigned int changed0,
-    unsigned int changed1
+    enum HighlightStyle style
 )
 {
-    unsigned int buffer;
-    buffer =
-        back_buffer;
+    unsigned int buffer = back_buffer;
+    unsigned int *previous = previous_highlight[0];
 
-    /*
-     * Remove highlights left over from the previous time this buffer
-     * was displayed.
-     */
-
-    clear_previous_highlights(
-        buffer
-    );
-
-    /*
-     * Synchronize columns whose values changed.
-     */
-
-    if (changed0 != NO_INDEX) {
-        draw_column(
-            framebuffer[buffer],
-            changed0,
-            base_color(changed0)
-        );
+    if (buffer != 0u) {
+        previous = previous_highlight[1];
     }
 
-    if (
-        changed1 != NO_INDEX
-        &&
-        changed1 != changed0
-    ) {
-        draw_column(
-            framebuffer[buffer],
-            changed1,
-            base_color(changed1)
-        );
-    }
+    /* Swapped columns already receive their new bars through the highlights. */
+    for (const unsigned int *old = previous; old != previous + 3u; old += 1u)
+        restore_if_visible(buffer, *old, h0, h1, h2);
 
-    /*
-     * Draw current highlights.
-     *
-     * Later highlights have priority when indices overlap.
-     */
-
-    if (
-        h0 != NO_INDEX
-        &&
-        h0 != h1
-        &&
-        h0 != h2
-    ) {
-        draw_highlight(
-            buffer,
-            h0,
-            c0
-        );
-    }
-
-    if (
-        h1 != NO_INDEX
-        &&
-        h1 != h2
-    ) {
-        draw_highlight(
-            buffer,
-            h1,
-            c1
-        );
-    }
-
-    if (h2 != NO_INDEX) {
-        draw_highlight(
-            buffer,
-            h2,
-            c2
-        );
-    }
+    /* Later highlights have priority when indices overlap. */
+    if (h0 != NO_INDEX && h0 != h1 && h0 != h2)
+        draw_column(buffer, h0, highlight_colors[style][0]);
+    if (h1 != NO_INDEX && h1 != h2)
+        draw_column(buffer, h1, highlight_colors[style][1]);
+    if (h2 != NO_INDEX)
+        draw_column(buffer, h2, COLOR_PIVOT);
 
     /*
      * Remember what this particular framebuffer now contains.
      */
 
-    previous_highlight[buffer][0] =
-        h0;
-    previous_highlight[buffer][1] =
-        h1;
-    previous_highlight[buffer][2] =
-        h2;
+    previous[0] = h0;
+    previous[1] = h1;
+    previous[2] = h2;
 
     /*
      * Present completed buffer.
      */
 
+    unsigned int *pixels = buffer ? framebuffer[1] : framebuffer[0];
     screen(
         1u,
         (unsigned int)
-        framebuffer[buffer]
+        pixels
     );
 
     /*
      * Swap buffers.
      */
 
-    back_buffer ^=
-        1u;
+    back_buffer = buffer ^ 1u;
 }
 
 /* ========================================================================= */
@@ -619,10 +561,10 @@ static unsigned int partition(
     unsigned int high
 )
 {
-    unsigned int pivot;
+    bar_value pivot;
     unsigned int i;
     unsigned int j;
-    unsigned int tmp;
+    bar_value tmp;
     pivot =
         values[high];
     i =
@@ -639,16 +581,7 @@ static unsigned int partition(
          * orange = pivot
          */
 
-        visualize(
-            j,
-            COLOR_SCAN,
-            i,
-            COLOR_BOUNDARY,
-            high,
-            COLOR_PIVOT,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(j, i, high, SCAN_HIGHLIGHTS);
         if (values[j] < pivot) {
             if (i != j) {
 
@@ -656,16 +589,7 @@ static unsigned int partition(
                  * Show impending swap.
                  */
 
-                visualize(
-                    i,
-                    COLOR_SWAP,
-                    j,
-                    COLOR_SWAP,
-                    high,
-                    COLOR_PIVOT,
-                    NO_INDEX,
-                    NO_INDEX
-                );
+                visualize(i, j, high, SWAP_HIGHLIGHTS);
                 tmp =
                     values[i];
                 values[i] =
@@ -677,16 +601,7 @@ static unsigned int partition(
                  * Show result of swap.
                  */
 
-                visualize(
-                    i,
-                    COLOR_SWAP,
-                    j,
-                    COLOR_SWAP,
-                    high,
-                    COLOR_PIVOT,
-                    i,
-                    j
-                );
+                visualize(i, j, high, SWAP_HIGHLIGHTS);
             }
 
             i += 1u;
@@ -700,44 +615,17 @@ static unsigned int partition(
      */
 
     if (i != high) {
-        visualize(
-            i,
-            COLOR_SWAP,
-            high,
-            COLOR_SWAP,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(i, high, NO_INDEX, SWAP_HIGHLIGHTS);
         tmp =
             values[i];
         values[i] =
             values[high];
         values[high] =
             tmp;
-        visualize(
-            i,
-            COLOR_PIVOT,
-            high,
-            COLOR_SWAP,
-            NO_INDEX,
-            COLOR_NORMAL,
-            i,
-            high
-        );
+        visualize(i, high, NO_INDEX, FINAL_HIGHLIGHTS);
     }
     else {
-        visualize(
-            high,
-            COLOR_PIVOT,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            COLOR_NORMAL,
-            NO_INDEX,
-            NO_INDEX
-        );
+        visualize(high, NO_INDEX, NO_INDEX, FINAL_HIGHLIGHTS);
     }
 
     return i;
@@ -848,18 +736,19 @@ static void quicksort(void)
 static void completion_green(void)
 {
     unsigned int x;
-    unsigned int buffer;
+    unsigned int *pixels;
 
     /*
      * At this point quicksort has finalized every position. Draw one complete
      * green frame into the hidden buffer, then present it.
      */
-    buffer = back_buffer;
+    unsigned int buffer = back_buffer;
+    pixels = buffer ? framebuffer[1] : framebuffer[0];
     x = 0u;
 
     while (x < ELEMENT_COUNT) {
         draw_column(
-            framebuffer[buffer],
+            buffer,
             x,
             COLOR_COMPLETE
         );
@@ -870,7 +759,7 @@ static void completion_green(void)
     screen(
         1u,
         (unsigned int)
-        framebuffer[buffer]
+        pixels
     );
 }
 
@@ -882,32 +771,36 @@ static void completion_green(void)
 int main(void)
 {
 
-#if ANTIALIAS_TOP
-
     /*
-     * Build coverage-color LUTs once.
-     *
-     * Runtime bar drawing then needs no RGB multiplication.
+     * Display the zeroed buffer while preparing the first image.
      */
 
-    initialize_aa();
-
-#endif
-    initialize_values();
-    shuffle_values();
-
-    /*
-     * Both buffers start from the exact same shuffled array.
-     *
-     * Every bar is white.
-     */
-
-    draw_all(
+    screen(
+        1u,
+        (unsigned int)
         framebuffer[0]
     );
-    draw_all(
-        framebuffer[1]
+    screen(
+        2u,
+        SCREEN_SETTING
     );
+    screen(
+        0u,
+        3u
+    );
+
+#if SCREEN_SETTING != 64u && SCREEN_SETTING != 255u && !defined(QUICKSORT_FIXED_62)
+    initialize_values();
+    shuffle_values();
+#endif
+
+#if (ROW_BYTES & (ROW_BYTES - 1u)) != 0
+    unsigned int offset = 0u;
+    for (unsigned int row = 0u; row <= HEIGHT; row += 1u) {
+        row_offsets[row] = offset;
+        offset += ROW_BYTES;
+    }
+#endif
 
     /*
      * Neither buffer initially contains highlights.
@@ -926,30 +819,11 @@ int main(void)
     previous_highlight[1][2] =
         NO_INDEX;
 
-    /*
-     * framebuffer[0] starts visible.
-     */
-
-    screen(
-        1u,
-        (unsigned int)
-        framebuffer[0]
-    );
-    screen(
-        2u,
-        SCREEN_SETTING
-    );
-    screen(
-        0u,
-        3u
-    );
-
-    /*
-     * framebuffer[1] starts hidden.
-     */
-
-    back_buffer =
-        1u;
+    /* Present the first image before preparing the other buffer. */
+    draw_all(1u);
+    screen(1u, (unsigned int)framebuffer[1]);
+    draw_all(0u);
+    back_buffer = 0u;
     quicksort();
 
     /*
@@ -957,8 +831,5 @@ int main(void)
      * Transition the completed array to green.
      */
     completion_green();
-    while (1) {
-    }
-
     return 0;
 }
