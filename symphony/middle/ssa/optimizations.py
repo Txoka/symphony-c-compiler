@@ -58,6 +58,7 @@ OPTIMIZATIONS = {
     "growth_batch_trials": True,
     "reuse_function_fragments": True,
     "reuse_function_ir": True,
+    "share_ir_snapshot_types": True,
     "link_size_bounds": True,
     "reuse_link_layout": True,
     "growth_local_pricing": True,

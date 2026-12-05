@@ -94,6 +94,22 @@ def _reuse_function_stages():
         _function_stage_cache.reset(token)
 
 
+def _copy_module_ir(module):
+    if _function_stage_cache.get() is None or not optimization_enabled("share_ir_snapshot_types"):
+        return deepcopy(module)
+    # Frontend type construction has finished. Keeping these descriptors
+    # shared preserves nominal record identity across speculative IR copies.
+    # Blocks, instructions, symbols and global data still belong to each copy.
+    types = {id(g.symbol.type): g.symbol.type for g in module.globals}
+    for function in module.functions:
+        for symbol in chain(function.params, function.locals):
+            types[id(symbol.type)] = symbol.type
+        for block in function.blocks:
+            for instruction in block.instructions:
+                types[id(instruction.type)] = instruction.type
+    return deepcopy(module, types)
+
+
 def _function_stage_state(function):
     # The stages below only mutate blocks, their instructions and value
     # numbers. Instruction operands, types and symbol metadata are read-only.
@@ -301,7 +317,7 @@ class Compiler:
             if (optimization_enabled("short_address_function_layout") and not self.target.pic
                     and self.target.load_address < 0x10000
                     and any(result.image.symbols[fn.name] >= 0x10000 for fn in result.ir.functions)):
-                trial = deepcopy(result.ir)
+                trial = _copy_module_ir(result.ir)
                 trial.functions = order_functions(trial.functions)
                 try:
                     image = generate(trial, self.target)
@@ -340,7 +356,7 @@ class Compiler:
             plans = _early_loop_plans(ir)
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
-        best, inline_trial, specialization = self._lower(frontend, deepcopy(ir) if plans else ir)
+        best, inline_trial, specialization = self._lower(frontend, _copy_module_ir(ir) if plans else ir)
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         return self._schedule_growth(frontend, ir, plans, best, inline_trial, specialization,
@@ -363,7 +379,7 @@ class Compiler:
             if not indices:
                 return best
             if plans:
-                trial = deepcopy(ir)
+                trial = _copy_module_ir(ir)
                 if not _apply_loop_plans(trial, [plans[i] for i in sorted(indices)]):
                     return None
                 result, alternate, new_offers = self._lower(frontend, trial)
@@ -372,7 +388,7 @@ class Compiler:
             else:
                 original = specialization[0]
                 names = [offers[i][0] for i in sorted(indices)]
-                trial = deepcopy(original)
+                trial = _copy_module_ir(original)
                 inline_growth_choices(trial, names)
                 if any(_exposed_loop_plans(original, trial, name) for name in names):
                     return None
@@ -443,11 +459,11 @@ class Compiler:
         lower = self._lower if plan else self._lower_after_inlining
         key = frozenset(roots)
         if key not in baselines:
-            before = deepcopy(fragment)
+            before = _copy_module_ir(fragment)
             if not plan:
                 inline_single_call_functions(before)
             baselines[key] = len(lower(frontend, before)[0].image.binary)
-        after = deepcopy(fragment)
+        after = _copy_module_ir(fragment)
         if plan:
             if not _apply_loop_plans(after, [plan]):
                 return None
@@ -487,7 +503,7 @@ class Compiler:
             return True
 
         def emit_helpers(snapshot, names, post_loops):
-            trial = deepcopy(snapshot)
+            trial = _copy_module_ir(snapshot)
             inline_growth_choices(trial, names)
             if not _apply_loop_plans(trial, post_loops):
                 return None
@@ -499,7 +515,7 @@ class Compiler:
                 plan = plans[index]
                 if plan in selected_loops:
                     continue
-                trial = deepcopy(ir)
+                trial = _copy_module_ir(ir)
                 if not _apply_loop_plans(trial, [*selected_loops, plan]):
                     continue
                 try:
@@ -553,7 +569,7 @@ class Compiler:
                 if index < inline_start or name in selected_helpers:
                     continue
                 names = [*selected_helpers, name]
-                trial = deepcopy(snapshot)
+                trial = _copy_module_ir(snapshot)
                 inline_growth_choices(trial, names)
                 if not _apply_loop_plans(trial, post_inline_loops):
                     continue
@@ -563,7 +579,7 @@ class Compiler:
                 options = []
                 standalone = None
                 for plan, call_saving in [(None, 0), *opportunities]:
-                    variant = deepcopy(trial) if opportunities else trial
+                    variant = _copy_module_ir(trial) if opportunities else trial
                     if plan and not _apply_loop_plans(variant, [plan]):
                         continue
                     inline_single_call_functions(variant)
@@ -706,7 +722,7 @@ class Compiler:
                 verify(function)
         reduced = None
         if optimization_enabled("closed_form_affine_reductions"):
-            candidate = deepcopy(ir)
+            candidate = _copy_module_ir(ir)
             changed = False
             for function in candidate.functions:
                 if fold_affine_reductions(function):
@@ -766,7 +782,7 @@ class Compiler:
             offers.extend(guard_inline_candidates(ir, frequency=frequency))
         if optimization_enabled("forwarding_inline_trial_limit"):
             offers.extend(forwarding_inline_candidates(ir, frequency=frequency))
-        specialization = (deepcopy(ir), offers) if offers else None
+        specialization = (_copy_module_ir(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)
         return best, inline_trial, specialization
@@ -798,7 +814,7 @@ class Compiler:
                     verify(function)
         candidate = None
         if optimization_enabled("alias_aware_loop_memory"):
-            trial = deepcopy(ir)
+            trial = _copy_module_ir(ir)
             self._optimize_available_memory(trial, summarize_effects(trial))
         else:
             trial = None
@@ -865,7 +881,7 @@ class Compiler:
             select_repeated_inline_candidates(ir)
             if optimization_enabled("size_aware_repeated_inlining") else ()
         )
-        alternative = deepcopy(ir) if names else None
+        alternative = _copy_module_ir(ir) if names else None
         inline_saving = (
             repeated_leaf_inline_saving(ir, names, frequency=_site_frequency(ir))
             if names and optimization_enabled("growth_aware_repeated_leaf_inlining") else 0
@@ -873,7 +889,7 @@ class Compiler:
         inline_trial = None
         planned = None
         if optimization_enabled("loop_induction_planning"):
-            candidate = deepcopy(ir)
+            candidate = _copy_module_ir(ir)
             if sum(_run_function_stage(_plan_function_inductions, f) for f in candidate.functions):
                 planned = candidate
         ir, image = _finalize_with_unrolling(ir, self.target)
@@ -1211,7 +1227,7 @@ def _cleanup_specialized_module(module, *, unrolled=False):
 
 
 def _finalize_with_unrolling(module, target):
-    candidate = deepcopy(module)
+    candidate = _copy_module_ir(module)
     unrolled = False
     for function in candidate.functions:
         unrolled |= unroll_known_trip_loops(function)

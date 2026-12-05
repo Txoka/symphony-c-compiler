@@ -87,3 +87,18 @@ class FunctionFragmentTests(unittest.TestCase):
             self.assertEqual(run(2).extra, 4)
             self.assertEqual(run(3).extra, 6)
         self.assertEqual(calls, ["f", "f"])
+
+    def test_ir_snapshot_preserves_types_but_isolates_instructions(self):
+        from symphony.compiler import _copy_module_ir, _reuse_function_stages
+        from symphony.middle.ir import BasicBlock, FunctionIR, Instruction, ModuleIR
+        from symphony.middle.model import Record, Type, pointer
+
+        type_ = pointer(Type("struct", record=Record("node")))
+        instruction = Instruction("const", 0, type=type_, extra=0)
+        module = ModuleIR([], [FunctionIR("f", [], [], [BasicBlock("entry", [instruction])])])
+        with _reuse_function_stages():
+            variant = _copy_module_ir(module)
+        clone = variant.functions[0].blocks[0].instructions[0]
+        self.assertIs(clone.type, type_)
+        clone.extra = 1
+        self.assertEqual(instruction.extra, 0)

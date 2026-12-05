@@ -234,7 +234,10 @@ additional linked probe. Use `growth_order=unroll-first` or
 The compiler reuses function-local IR stages across growth trials when a
 function's input IR matches. Module-wide passes still recompute reachability
 and call effects, and every candidate uses the exact linked size for the
-growth limit. Use `--opt reuse_function_ir=false` to disable IR reuse.
+growth limit. Use `--opt reuse_function_ir=false` to disable IR reuse. Speculative
+IR copies share frontend type descriptors so that nominal types keep their
+identity across trials. Use `--opt share_ir_snapshot_types=false` to restore
+independent copies of those descriptors.
 
 The backend caches relocatable function fragments within each compilation
 (`--opt reuse_function_fragments=false` disables reuse). Every linked trial
