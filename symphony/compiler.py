@@ -1,7 +1,8 @@
 """Language/frontend-independent pipeline orchestration and public C shortcut."""
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from functools import cache
 from itertools import chain
 from .frontends.c import CFrontend
 from .frontends.protocol import SourceFrontend
@@ -51,6 +52,8 @@ from .middle.ssa.induction_planner import carry_constant_products, plan_inductio
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import MemoryLocations, summarize_effects
+from .middle.analysis.frequency import ExecutionFrequency, call_depth_counts
+from .middle.analysis.growth import disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
@@ -158,6 +161,17 @@ remove_unused_stack_initialization = _optional_optimization(
 inline_single_call_functions = _optional_optimization(
     "single_call_inlining", inline_single_call_functions
 )
+
+
+def _site_frequency(ir):
+    if optimization_enabled("growth_frequency_model") != "cfg":
+        return None
+
+    @cache
+    def model():
+        return ExecutionFrequency(ir, depth_weight=optimization_enabled("loop_depth_weight"))
+
+    return lambda caller, label: model().block(caller.name, label)
 
 
 def _licm_pressure_budget():
@@ -278,11 +292,128 @@ class Compiler:
         return self._schedule_growth(frontend, ir, plans, best, inline_trial, specialization,
                                      baseline_size, growth_limit)
 
+    def _try_growth_portfolio(self, frontend, ir, plans, best, repeated, specialization, baseline, limit):
+        """Try compatible alternatives together. Mixed and exposed choices use the scheduler."""
+        batching = optimization_enabled("growth_batch_trials")
+        pricing = optimization_enabled("growth_local_pricing")
+        if repeated or not (batching or pricing):
+            return None
+        offers = specialization[1] if specialization else ()
+        if bool(plans) == bool(offers) or len(plans or offers) < 2:
+            return None
+        if offers and not disjoint_inline_choices(name for name, _ in offers):
+            return None
+        gains = [p.benefit for p in plans] if plans else [gain for _, gain in offers]
+
+        def link(indices):
+            if not indices:
+                return best
+            if plans:
+                trial = deepcopy(ir)
+                if not _apply_loop_plans(trial, [plans[i] for i in sorted(indices)]):
+                    return None
+                result, alternate, new_offers = self._lower(frontend, trial)
+                if alternate or new_offers:
+                    return None
+            else:
+                original = specialization[0]
+                names = [offers[i][0] for i in sorted(indices)]
+                trial = deepcopy(original)
+                inline_growth_choices(trial, names)
+                if any(_exposed_loop_plans(original, trial, name) for name in names):
+                    return None
+                inline_single_call_functions(trial)
+                result, alternate = self._lower_after_inlining(frontend, trial)
+                if alternate:
+                    return None
+            return result
+
+        def emit(indices):
+            candidate = link(indices)
+            gain = sum(gains[i] for i in indices)
+            if candidate is None or not _fits_growth_budget(best, candidate, baseline, limit, gain):
+                return None
+            if len(indices) == 1 or optimization_enabled("growth_group_tradeoff"):
+                return candidate
+            # Check steps of a feasible sequence. Even an empty preceding
+            # image bounds the marginal cost of adding a certified member.
+            rate = optimization_enabled("min_savings_per_byte")
+            ceiling = baseline + limit if limit is not None else float("inf")
+            certified = [i for i in indices if rate == 0 or gains[i] >= ceiling * rate]
+            uncertain = [i for i in indices if i not in certified]
+            if uncertain:
+                previous = link(certified)
+                if previous is None or (limit is not None and len(previous.image.binary) > ceiling):
+                    return None
+                prefix = certified.copy()
+                for i in uncertain:
+                    prefix.append(i)
+                    trial = candidate if i == uncertain[-1] else link(prefix)
+                    if trial is None or not _fits_growth_budget(previous, trial, baseline, limit, gains[i]):
+                        return None
+                    previous = trial
+            return candidate
+
+        indices = list(range(len(gains)))
+        try:
+            try_all = batching and (not plans or not pricing or limit is None or
+                                    4 * sum(p.extra_ir for p in plans) <= limit)
+            if try_all:
+                result = emit(indices)
+                if result is not None:
+                    return result
+            if not pricing or limit is None or len(indices) > 32:
+                return None
+            prices = []
+            baselines = {}
+            for i in indices:
+                plan = plans[i] if plans else None
+                helper = None if plans else offers[i][0]
+                source = ir if plans else specialization[0]
+                price = self._local_growth_price(frontend, source, plan, helper, baselines)
+                if price is None:
+                    return None
+                prices.append(price)
+            chosen = pack_growth(prices, gains, limit)
+            if chosen and not (try_all and chosen == indices):
+                return emit(chosen)
+        except (ConditionalBranchRangeError, ImageCapacityError):
+            pass
+        return None
+
+    def _local_growth_price(self, frontend, module, plan, helper, baselines):
+        roots = {plan.function} if plan else inline_pricing_roots(module, helper)
+        fragment = pricing_fragment(module, roots)
+        if fragment is None:
+            return None
+        lower = self._lower if plan else self._lower_after_inlining
+        key = frozenset(roots)
+        if key not in baselines:
+            before = deepcopy(fragment)
+            if not plan:
+                inline_single_call_functions(before)
+            baselines[key] = len(lower(frontend, before)[0].image.binary)
+        after = deepcopy(fragment)
+        if plan:
+            if not _apply_loop_plans(after, [plan]):
+                return None
+        else:
+            inline_growth_choices(after, [helper])
+            if _exposed_loop_plans(fragment, after, helper):
+                return None
+            inline_single_call_functions(after)
+        return len(lower(frontend, after)[0].image.binary) - baselines[key]
+
     def _schedule_growth(self, frontend, ir, plans, best, repeated, specialization, baseline, limit):
         # Each family yields its next feasible alternative from the same linked
         # image. Rebuild the surviving alternative after a choice changes the IR.
         policy = optimization_enabled("growth_order")
         bounded = optimization_enabled("bounded_growth_search")
+        if policy == "benefit-per-byte" and bounded:
+            portfolio = self._try_growth_portfolio(frontend, ir, plans, best, repeated,
+                                                  specialization, baseline, limit)
+            if portfolio is not None:
+                return portfolio
         selected_loops = []
         selected_helpers = []
         post_inline_loops = []
@@ -569,17 +700,18 @@ class Compiler:
         # counting those stale edges would incorrectly prevent their sole
         # reachable call site from being inlined.
         remove_unreachable_symbols(ir)
+        frequency = _site_frequency(ir)
         helper = (
-            select_hot_constant_argument_helper(ir)
+            select_hot_constant_argument_helper(ir, frequency=frequency)
             if optimization_enabled("hot_constant_argument_inlining") else None
         )
         offers = [helper] if helper else []
         if optimization_enabled("hot_predicate_inlining") or optimization_enabled("hot_memory_leaf_inlining"):
-            offers.extend(offer for offer in hot_leaf_inline_candidates(ir) if offer not in offers)
+            offers.extend(offer for offer in hot_leaf_inline_candidates(ir, frequency=frequency) if offer not in offers)
         if optimization_enabled("guard_partial_inlining"):
-            offers.extend(guard_inline_candidates(ir))
+            offers.extend(guard_inline_candidates(ir, frequency=frequency))
         if optimization_enabled("forwarding_inline_trial_limit"):
-            offers.extend(forwarding_inline_candidates(ir))
+            offers.extend(forwarding_inline_candidates(ir, frequency=frequency))
         specialization = (deepcopy(ir), offers) if offers else None
         inline_single_call_functions(ir)
         best, inline_trial = self._lower_after_inlining(frontend, ir)
@@ -764,7 +896,7 @@ class Compiler:
         )
         alternative = deepcopy(ir) if names else None
         inline_saving = (
-            repeated_leaf_inline_saving(ir, names)
+            repeated_leaf_inline_saving(ir, names, frequency=_site_frequency(ir))
             if names and optimization_enabled("growth_aware_repeated_leaf_inlining") else 0
         )
         inline_trial = None
@@ -863,10 +995,11 @@ class _LoopPlan:
     trips: int
     partial: bool
     extra_ir: int
+    entries: float = field(default=1, compare=False)
 
     @property
     def benefit(self):
-        return self.trips if self.partial else 3 * self.trips
+        return self.entries * (self.trips if self.partial else 3 * self.trips)
 
 
 @dataclass
@@ -947,7 +1080,7 @@ def _exposed_loop_plans(before, after, helper):
                 if labels:
                     sites[fn.name, loop.header] = sum(calls[label] for label in labels
                         if all(tree.dominates(label, latch) for latch, _ in loop.back_edges))
-    return [(plan, plan.trips * sites[plan.function, plan.header])
+    return [(plan, plan.entries * plan.trips * sites[plan.function, plan.header])
             for plan in _early_loop_plans(after, sites)] if sites else []
 
 
@@ -988,6 +1121,14 @@ def _early_loop_plans(module, headers=None):
             # expansion can remove the induction update as well.
             extra = max(1, len(trial.instructions) - len(function.instructions))
             plans.append(_LoopPlan(function.name, loop.header, trips, partial, extra))
+    model = optimization_enabled("growth_frequency_model")
+    depth_weight = optimization_enabled("loop_depth_weight")
+    if plans and model == "cfg":
+        frequency = ExecutionFrequency(module, plans, depth_weight=depth_weight)
+        plans = [replace(p, entries=frequency.loop_entries(p.function, p.header)) for p in plans]
+    elif plans and model == "call-depth":
+        counts = call_depth_counts(module, depth_weight)
+        plans = [replace(p, entries=counts[p.function]) for p in plans]
     return sorted(plans, key=lambda p: (-p.benefit / p.extra_ir, p.function, p.header))
 
 

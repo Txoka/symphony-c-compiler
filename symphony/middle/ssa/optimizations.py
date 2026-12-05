@@ -53,6 +53,12 @@ OPTIMIZATIONS = {
     # When a single growth family is viable, cap additional trials.
     # Disable to rank all viable candidates on every step.
     "bounded_growth_search": True,
+    # Common call-site and loop-entry weights, including exhaustive search.
+    "growth_frequency_model": "call-depth",
+    "growth_batch_trials": True,
+    "growth_local_pricing": True,
+    # Opt in to charging an entire portfolio as one savings/size decision.
+    "growth_group_tradeoff": False,
     # Price partial inlining of cheap parameter guards in the shared budget.
     "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.
@@ -475,6 +481,10 @@ def enabled(name):
 def checked_setting(name, value):
     if name not in OPTIMIZATIONS:
         raise ValueError(f"unknown optimization {name!r}")
+    if name == "growth_frequency_model":
+        if value not in ("legacy", "call-depth", "cfg"):
+            raise ValueError("growth_frequency_model requires legacy, call-depth or cfg")
+        return value
     if name == "growth_order":
         if value not in ("benefit-per-byte", "unroll-first", "inline-first"):
             raise ValueError("growth_order requires benefit-per-byte, unroll-first or inline-first")

@@ -193,14 +193,44 @@ unrolling candidates by estimated instruction savings per extra linked byte.
 When space is tight it also considers spending the budget on a single
 high-benefit candidate. A trial can inline a helper and then unroll a counted
 loop that contained the call. The combined image must fit the same budget.
-When only one family has viable candidates, the default search allows one
-additional trial per compilation. It accepts that alternative if it saves at
-least as many estimated instructions without increasing the linked size
-relative to the first candidate. Use `--opt bounded_growth_search=false` to
-rank every viable candidate in this case. The linked growth limits apply
-in both modes.
-Use `growth_order=unroll-first` or `growth_order=inline-first` with `--opt`
-to compare fixed priorities.
+The growth scheduler has three independent settings:
+
+- `growth_frequency_model=cfg` estimates loop entries and visits to call sites.
+  It propagates direct calls from `_start` and passes known integer arguments
+  through at most eight specialized argument contexts per function, plus an
+  unknown context. It recognizes affine bounds and unsigned shifts toward
+  zero. It compares estimates at 4, 8 and 16 iterations for unknown loops.
+  When the highest estimate exceeds 16 times the lowest, it uses the
+  transitive loop-depth estimate within that interval. Recursive backedges
+  and indirect calls do not contribute transitive counts. These weights guide
+  profitability decisions in both bounded and exhaustive search.
+  The default, `call-depth`, uses the cheaper transitive estimate for unrolling
+  and the existing site weights for inlining. `legacy` restores the original
+  scores. A closed loop has no finite trip count. The finite horizon in
+  `cfg` can favor startup work in a continuously running program.
+- `growth_batch_trials=true` tries compatible same-family choices together.
+  Mixed families and inlining that exposes a counted loop use the existing
+  joint inlining and unrolling search.
+- `growth_local_pricing=true` can price up to 32 alternatives in small
+  linked fragments containing each affected function or caller and its
+  dependencies. It chooses a subset under the predicted byte budget.
+  The compiler checks the actual linked program against both configured
+  limits before accepting a proposal.
+
+The default `growth_group_tradeoff=false` preserves the marginal savings
+requirement. The compiler checks uncertain additions against a linked prefix.
+A candidate whose estimated savings can pay for the entire allowed image
+already meets that requirement for any feasible marginal. Setting
+`growth_group_tradeoff=true` applies the savings-per-byte requirement to the
+combined proposal. A size decrease in one member can then pay for growth in
+another. Both modes enforce the same cap on the final linked image.
+
+Use `--opt bounded_growth_search=false` to reprice every available alternative
+with whole-program lowering at each step. It uses the selected frequency model
+and bypasses batch trials and local byte prices. In bounded mode, when the
+fast paths cannot select a portfolio, the single-family search allows one
+additional linked probe. Use `growth_order=unroll-first` or
+`growth_order=inline-first` with `--opt` to compare fixed priorities.
 
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
