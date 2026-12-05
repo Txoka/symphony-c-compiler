@@ -13,6 +13,10 @@ class ConditionalBranchRangeError(CompileError):
     """A strict conditional branch cannot reach its absolute target."""
 
 
+class BranchScratchConflict(CompileError):
+    """A long conditional branch needs a destination separate from flags."""
+
+
 @dataclass(frozen=True)
 class Fixup:
     offset: int
@@ -24,6 +28,8 @@ class Fixup:
     addend: int = 0
     width: int = 0
     scratch: int = 0
+    source: int = 0
+    literal: int = 0
 
 
 class Assembler:
@@ -31,6 +37,7 @@ class Assembler:
         self.target = target
         self.code = bytearray()
         self.labels = {}
+        self.local_labels = set()
         self.fixups = []
         self.control_targets = {}
         self.link_targets = {}
@@ -76,16 +83,37 @@ class Assembler:
             self.fixups.append(Fixup(len(self.code), "call_register", None, register, len(code)))
         self.emit_data(code)
 
-    def label(self, name):
+    def label(self, name, *, local=False):
         if name in self.labels:
             raise CompileError(f"duplicate backend symbol {name}")
         self.labels[name] = len(self.code)
+        if local:
+            self.local_labels.add(name)
 
     def address(self, register, label, addend=0):
         self.fixups.append(Fixup(len(self.code), "address", label, register, 12, addend=addend))
         self.emit(isa.constant(register, 0))
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
+
+    def load_constant(self, register, value, label):
+        placeholder = isa.constant(register, value)
+        self.fixups.append(Fixup(
+            len(self.code), "constant_load", label, register, len(placeholder), literal=value,
+        ))
+        self.emit(placeholder)
+
+    def add_symbol(self, destination, source, label, scratch):
+        """Add a fixed symbol address using a U16 operand when it fits."""
+        assert not self.target.pic
+        placeholder = self._padded(
+            isa.constant(scratch, 0) + isa.alu("add", destination, source, scratch)
+        )
+        self.fixups.append(Fixup(
+            len(self.code), "add_symbol", label, destination, len(placeholder),
+            scratch=scratch, source=source,
+        ))
+        self.emit_data(placeholder)
 
     def load_symbol(self, width, register, label):
         """Load a fixed-address object with a relaxable absolute operand."""
@@ -162,6 +190,64 @@ class Assembler:
             ):
                 self.fixups[index] = replace(fixup, label=label)
 
+    def _clean_threaded_branches(self, removed, backedge_entries):
+        """Remove dead jump bridges and branches to the new fallthrough."""
+        entries = {
+            offset for label, offset in self.labels.items() if label not in self.local_labels
+        }
+        while True:
+            targets = entries | {
+                self.labels[fixup.label] for fixup in self.fixups
+                if fixup.offset not in removed and fixup.label in self.labels
+            }
+            next_offset = {
+                fixup.offset: fixup.offset + fixup.size
+                for fixup in self.fixups if fixup.offset in removed
+            }
+            # Retargeting can introduce a backedge whose original landing
+            # instruction was already removed. Protect its surviving entry.
+            protected = set(backedge_entries)
+            for fixup in self.fixups:
+                if fixup.kind != "branch" or fixup.offset in removed:
+                    continue
+                target = self.labels.get(fixup.label)
+                while target in next_offset:
+                    target = next_offset[target]
+                if target is not None and target < fixup.offset:
+                    protected.add(target)
+            added = set()
+            unreachable_from = None
+            for fixup in self.fixups:
+                offset = fixup.offset
+                end = offset + fixup.size
+                if offset in targets:
+                    unreachable_from = None
+                if offset in removed:
+                    if unreachable_from == offset:
+                        unreachable_from = end
+                    continue
+                if fixup.kind != "branch":
+                    unreachable_from = None
+                    continue
+                if unreachable_from == offset and offset not in targets:
+                    added.add(offset)
+                    unreachable_from = end
+                    continue
+                target = self.labels.get(fixup.label)
+                successor = end
+                while successor in next_offset:
+                    successor = next_offset[successor]
+                while target in next_offset:
+                    target = next_offset[target]
+                if offset not in protected and target == successor:
+                    added.add(offset)
+                    unreachable_from = None
+                else:
+                    unreachable_from = end if fixup.op == "jmp" else None
+            if not added:
+                return
+            removed.update(added)
+
     def _fold_branch_pairs(self):
         """Invert a conditional skip over an otherwise unreachable jump."""
         inverse = {
@@ -193,6 +279,8 @@ class Assembler:
         load_address = 0 if self.target.pic else self.target.load_address
         short_sizes = {
             "address": 4,
+            "add_symbol": 4,
+            "constant_load": 4,
             "load": 4,
             "store": 4,
             "branch": 4,
@@ -224,6 +312,8 @@ class Assembler:
             }
         if enabled("branch_threading"):
             self._thread_branches(fallthrough)
+        if enabled("late_branch_cleanup") and enabled("branch_fallthrough"):
+            self._clean_threaded_branches(fallthrough, backedge_entries)
         sizes = [
             0 if fixup.offset in fallthrough else
             fixup.size if self.target.pic or (
@@ -292,6 +382,19 @@ class Assembler:
                     isa.mov(fixup.register, target, True) if immediate
                     else isa.constant(fixup.register, target)
                 )
+            elif fixup.kind == "constant_load":
+                encoded = (
+                    isa.load(4, fixup.register, target, immediate=True)
+                    if immediate else isa.constant(fixup.register, fixup.literal)
+                )
+            elif fixup.kind == "add_symbol":
+                if immediate:
+                    encoded = isa.alu("add", fixup.register, fixup.source, target, True)
+                else:
+                    encoded = self._padded(
+                        isa.constant(fixup.scratch, target)
+                        + isa.alu("add", fixup.register, fixup.source, fixup.scratch)
+                    )
             elif fixup.kind == "load":
                 register = fixup.register
                 if immediate:
@@ -334,6 +437,8 @@ class Assembler:
                 raise ConditionalBranchRangeError(
                     f"{fixup.op} target {fixup.label} at {target:#x} exceeds the strict U16 range"
                 )
+            if not immediate and fixup.op != "jmp" and fixup.register == ABI.status_register:
+                raise BranchScratchConflict(f"long conditional branch to {fixup.label} would clobber flags")
             encoded = isa.jump(fixup.op, operand, immediate)
         elif resume is not None:
             encoded = isa.mov(ABI.link_register, resume, True) + isa.jump("jmp", operand, immediate)

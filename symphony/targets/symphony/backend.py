@@ -2,7 +2,7 @@
 
 from . import isa
 from .abi import ABI
-from .assembler import Assembler
+from .assembler import Assembler, BranchScratchConflict
 from .assembly import render_assembly
 from .strict import decode_text
 from .layout import backedge_layout
@@ -24,13 +24,15 @@ class Backend:
     slots. Calls place their continuation in r13; PIC startup owns r12.
     """
 
-    def __init__(self, module, target):
+    def __init__(self, module, target, *, allow_scratch_reuse=True):
         self.module = module
         self.target = target
         self.a = Assembler(target)
+        self.allow_scratch_reuse = allow_scratch_reuse
         self.frames = {}
         self.private_id = 0
         self.needs_stack_overflow = False
+        self.constant_pool = {}
         self.heap_end_symbol = next(
             (g.symbol.key for g in module.globals if g.symbol.name == "__dyn_heap_end"),
             None,
@@ -427,6 +429,19 @@ class Backend:
             self.a.emit(isa.cheap_constant(r, offset))
             self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
 
+    def emit_value_constant(self, register, value):
+        code = isa.cheap_constant(register, value)
+        if (
+            len(code) == 12 and not self.target.pic
+            and self.target.load_address <= 0xFFFF
+            and enabled("wide_constant_pool")
+        ):
+            value &= 0xFFFFFFFF
+            label = self.constant_pool.setdefault(value, f"@constant.{value:08x}")
+            self.a.load_constant(register, value, label)
+        else:
+            self.a.emit(code)
+
     def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
@@ -436,7 +451,7 @@ class Backend:
         definition = self.rematerialized.get(v)
         if definition:
             if definition.op == "const":
-                self.a.emit(isa.cheap_constant(r, definition.extra))
+                self.emit_value_constant(r, definition.extra)
             elif definition.op == "global_addr":
                 self.a.address(r, definition.extra)
             elif definition.op == "local_addr":
@@ -446,14 +461,17 @@ class Backend:
         self.slot_address(self.temp_offsets[v], address)
         self.a.emit(isa.load(4, r, address))
 
+    def direct_operand_home(self, value):
+        definition = self.rematerialized.get(value)
+        if definition is not None and definition.op == "const" and definition.extra == 0:
+            return 0
+        return self.register_values.get(value)
+
     def operand_register(self, value, scratch):
         if not enabled("direct_register_operands"):
             self.get(value, scratch)
             return scratch
-        definition = self.rematerialized.get(value)
-        if definition is not None and definition.op == "const" and definition.extra == 0:
-            return 0
-        register = self.register_values.get(value)
+        register = self.direct_operand_home(value)
         if register is None:
             self.get(value, scratch)
             return scratch
@@ -473,6 +491,13 @@ class Backend:
                 self.get(left, 1)
                 self.get(right, 2)
             return 1, 2
+        if self.reuse_leaf_operands:
+            left_home = self.direct_operand_home(left)
+            right_home = self.direct_operand_home(right)
+            if left_home is not None:
+                return left_home, self.operand_register(right, self.leaf_scratch)
+            if right_home is not None:
+                return self.operand_register(left, self.leaf_scratch), right_home
         left_scratch = 2 if self.register_values.get(right) == 1 else 1
         left_register = self.operand_register(left, left_scratch)
         right_register = self.operand_register(right, 1 if left_register == 2 else 2)
@@ -818,6 +843,66 @@ class Backend:
             ">=": "jge" if signed else "jae",
         }[op]
 
+    def reuse_leaf_argument_registers(self, instructions, ordered_groups, graph, live_through):
+        """Try to eliminate a callee-save register from a leaf's allocation."""
+        blocked = set()
+        scratch_blocked = set()
+        registers = self.register_values
+        for item in instructions:
+            op = item.op
+            if op in ("label", "jump", "param", "branch_if", "return") or item.dst in self.rematerialized:
+                continue
+            if op in ("copy", "cast", "load", "const", "global_addr", "local_addr") and item.dst in registers:
+                continue
+            if op == "unary" and item.extra != "!" and item.dst in registers:
+                continue
+            if op in ("store", "cbranch_if", "binary"):
+                direct_result = item.dst is None or item.dst in registers
+                has_home = any(self.direct_operand_home(value) is not None for value in item.args)
+                forced_scratch = op == "binary" and item.extra in (
+                    "*", "/", "%", "==", "!=", "<", "<=", ">", ">=",
+                )
+                if has_home and direct_result and not forced_scratch:
+                    continue
+            affected = live_through[id(item)] | set(item.args) | {item.dst}
+            blocked.update(affected)
+            if op not in ("store", "cbranch_if") and not (
+                op == "binary" and not forced_scratch
+            ):
+                scratch_blocked.update(affected)
+
+        # With every SSA value in a register or rematerializable, the
+        # body can use flags for materialization and long branches. This
+        # leaves r7 available after incoming arguments have been placed.
+        candidates_registers = [1, 2]
+        if (
+            self.allow_scratch_reuse and enabled("leaf_scratch_register_reuse")
+            and all(group <= registers.keys() for group in ordered_groups)
+        ):
+            candidates_registers.append(ABI.scratch_register)
+        # Evacuate whole saved registers, including disjoint webs.
+        for saved in sorted({reg for reg in registers.values() if reg >= 8}, reverse=True):
+            candidates = [
+                group for group in ordered_groups
+                if registers.get(min(group)) == saved
+            ]
+            for group in candidates:
+                unavailable = {
+                    registers.get(other) for value in group for other in graph.get(value, ())
+                    if other not in group
+                }
+                register = next((
+                    reg for reg in candidates_registers
+                    if reg not in unavailable
+                    and not group.intersection(scratch_blocked if reg == ABI.scratch_register else blocked)
+                ), None)
+                if register is None:
+                    registers.update((value, saved) for group in candidates for value in group)
+                    break
+                registers.update((value, register) for value in group)
+            else:
+                self.reuse_leaf_operands = True
+
     def prepare_frame(self, f):
         """Lay out addressable objects and spill slots for live values."""
         offset = 0
@@ -915,7 +1000,13 @@ class Backend:
                 # The ABI already leaves this immediately consumed result in r1.
                 pinned[value] = 1
 
-        graph, across_calls = interference_graph(f)
+        reuse_arguments = (
+            enabled("leaf_argument_register_reuse") and enabled("direct_register_operands")
+            and not self.target.pic and not call_indexes
+            and len(f.params) <= len(ABI.argument_registers)
+        )
+        live_through = {} if reuse_arguments else None
+        graph, across_calls = interference_graph(f, live_through=live_through)
         groups = copy_coalescing_groups(f, live_values, graph, pinned)
         group_for = {
             value: index for index, group in enumerate(groups) for value in group
@@ -988,6 +1079,11 @@ class Backend:
             register = next((item for item in choices if item not in forbidden), None)
             if register is not None:
                 self.register_values.update((value, register) for value in values)
+        if reuse_arguments:
+            self.reuse_leaf_argument_registers(
+                instructions, [groups[index] for index in ordered], graph, live_through
+            )
+
         # The same interference checks that made a web safe to coalesce
         # in a register also let an entirely spilled web share one word.
         spilled = [group for group in groups if not (group & self.register_values.keys())]
@@ -1011,6 +1107,7 @@ class Backend:
         a = self.a
         a.label(f.name)
         self.sp_frame = None
+        self.reuse_leaf_operands = False
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
@@ -1037,6 +1134,11 @@ class Backend:
         # register set. It emits no lasting partial fast path in that case.
         del a.code[leaf_start:]
         frame = self.prepare_frame(f)
+        self.leaf_scratch = (
+            ABI.status_register if ABI.scratch_register in self.register_values.values()
+            else ABI.scratch_register
+        )
+        operand_scratch = self.leaf_scratch if self.reuse_leaf_operands else 1
         if ABI.frame_pointer in self.register_values.values():
             self.sp_frame = frame
         instructions = (
@@ -1157,16 +1259,16 @@ class Backend:
             if op in ("param", "init_pic", "init_stack", "zero_bss", "relocate_globals"):
                 continue
             if op == "label":
-                a.label(i.extra)
+                a.label(i.extra, local=True)
                 continue
             if op == "jump":
-                a.branch("jmp", i.extra)
+                a.branch("jmp", i.extra, self.leaf_scratch)
                 continue
             if op == "const":
                 if i.dst in self.rematerialized:
                     continue
                 result_register = self.register_values.get(i.dst, 1)
-                a.emit(isa.cheap_constant(result_register, i.extra))
+                self.emit_value_constant(result_register, i.extra)
             elif op == "global_addr":
                 if i.dst in self.rematerialized:
                     continue
@@ -1229,7 +1331,7 @@ class Backend:
                 if (enabled("absolute_symbolic_stores") and not self.target.pic
                         and definition is not None and definition.op == "global_addr"):
                     value_register = self.operand_register(value, 2)
-                    scratch = 2 if value_register == 1 else 1
+                    scratch = 2 if operand_scratch == value_register == 1 else operand_scratch
                     a.store_symbol(i.type.size, value_register, definition.extra, scratch)
                 else:
                     address_register, value_register = self.operand_registers(address, value)
@@ -1267,6 +1369,22 @@ class Backend:
                     ))
             elif op == "binary":
                 left, right = i.args
+                if i.extra == "+" and not self.target.pic and enabled("symbolic_add_immediates"):
+                    # An indexed address can add its base without a separate
+                    # materialization when the final symbol fits in U16.
+                    for address, offset in ((right, left), (left, right)):
+                        definition = self.rematerialized.get(address)
+                        if definition is not None and definition.op == "global_addr":
+                            destination = self.register_values.get(i.dst, 1)
+                            source = self.operand_register(offset, 1)
+                            scratch = 2 if operand_scratch == source == 1 else operand_scratch
+                            a.add_symbol(destination, source, definition.extra, scratch)
+                            self.put(i.dst, destination)
+                            break
+                    else:
+                        definition = None
+                    if definition is not None:
+                        continue
                 immediate = None
                 if i.extra not in ("*", "/", "%"):
                     definition = self.rematerialized.get(right)
@@ -1305,7 +1423,7 @@ class Backend:
                     if immediate is None:
                         left_register, right_operand = self.operand_registers(left, right)
                     else:
-                        left_register = self.operand_register(left, 1)
+                        left_register = self.operand_register(left, operand_scratch)
                         right_operand = immediate
                     name = {
                         "+": "add",
@@ -1388,7 +1506,7 @@ class Backend:
                 if immediate is None:
                     left_register, right_operand = self.operand_registers(left, right)
                 else:
-                    left_register = self.operand_register(left, 1)
+                    left_register = self.operand_register(left, operand_scratch)
                     right_operand = immediate
                 a.emit(
                     isa.alu(
@@ -1400,7 +1518,7 @@ class Backend:
                     )
                 )
                 a.branch(
-                    self.condition_jump(operator, i.type.signed), target_label
+                    self.condition_jump(operator, i.type.signed), target_label, self.leaf_scratch
                 )
                 continue
             elif op == "intrinsic":
@@ -1408,15 +1526,15 @@ class Backend:
                 self.normalize(1, i.type)
             elif op == "branch_if":
                 truthy, target_label = i.extra
-                register = self.operand_register(i.args[0], 1)
+                register = self.operand_register(i.args[0], operand_scratch)
                 a.emit(isa.alu("cmp", 15, register, 0))
-                a.branch("jne" if truthy else "je", target_label)
+                a.branch("jne" if truthy else "je", target_label, self.leaf_scratch)
                 continue
             elif op == "return":
                 if i.args:
                     self.get(i.args[0], 1)
                 if instruction_index + 1 != len(instructions):
-                    a.branch("jmp", epilogue)
+                    a.branch("jmp", epilogue, self.leaf_scratch)
                 continue
             elif op == "halt":
                 if i.args:
@@ -1479,6 +1597,11 @@ class Backend:
                 end = align_up(end, g.symbol.type.align)
                 labels[g.symbol.key] = end
                 end += len(g.data)
+            for label in self.constant_pool.values():
+                address = align_up(end, 4)
+                labels[label] = address
+                if self.target.load_address + address <= 0xFFFF:
+                    end = address + 4
             if bss:
                 end = align_up(end, max(4, bss_alignment))
                 labels["@bss.start"] = end
@@ -1500,6 +1623,13 @@ class Backend:
         for g in data:
             a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
             a.emit_data(g.data)
+        for value, label in self.constant_pool.items():
+            address = a.labels[label]
+            if self.target.load_address + address > 0xFFFF:
+                del a.labels[label]
+                continue
+            a.emit_data(bytes(address - len(a.code)))
+            a.emit_data(value.to_bytes(4, "big"))
         for g in self.module.globals:
             for offset, symbol, addend in g.relocations:
                 if symbol not in a.labels:
@@ -1536,4 +1666,10 @@ class Backend:
 
 
 def generate(module, target=None):
-    return Backend(module, target or Target()).build()
+    target = target or Target()
+    try:
+        return Backend(module, target).build()
+    except BranchScratchConflict:
+        # Only the final relaxed layout knows whether a conditional branch
+        # needs to materialize its address while preserving flags.
+        return Backend(module, target, allow_scratch_reuse=False).build()

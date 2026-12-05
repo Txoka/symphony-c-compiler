@@ -72,7 +72,7 @@ def integer_register_casts(instructions):
     return casts
 
 
-def interference_graph(function):
+def interference_graph(function, *, live_through=None):
     """Return ``(graph, live_across_call)`` for values in *function*.
 
     Control-flow edges do not clobber ordinary registers: branch selection
@@ -114,6 +114,8 @@ def interference_graph(function):
     for block in cfg.blocks:
         live = set(live_out[block.label])
         for item in reversed(block.instructions):
+            if live_through is not None:
+                live_through[id(item)] = live - {item.dst}
             if item.op in ("call", "direct_call") or (item.op == "binary" and item.extra in ("*", "/", "%")):
                 across.update(live)
             if item.dst is not None:
