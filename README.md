@@ -193,14 +193,82 @@ unrolling candidates by estimated instruction savings per extra linked byte.
 When space is tight it also considers spending the budget on a single
 high-benefit candidate. A trial can inline a helper and then unroll a counted
 loop that contained the call. The combined image must fit the same budget.
-When only one family has viable candidates, the default search allows one
-additional trial per compilation. It accepts that alternative if it saves at
-least as many estimated instructions without increasing the linked size
-relative to the first candidate. Use `--opt bounded_growth_search=false` to
-rank every viable candidate in this case. The linked growth limits apply
-in both modes.
-Use `growth_order=unroll-first` or `growth_order=inline-first` with `--opt`
-to compare fixed priorities.
+The growth scheduler has three independent settings:
+
+- `growth_frequency_model=cfg` estimates loop entries and visits to call sites.
+  It propagates direct calls from `_start` and passes known integer arguments
+  through at most eight specialized argument contexts per function, plus an
+  unknown context. It recognizes affine bounds and unsigned shifts toward
+  zero. It compares estimates at 4, 8 and 16 iterations for unknown loops.
+  When the highest estimate exceeds 16 times the lowest, it uses the
+  transitive loop-depth estimate within that interval. Recursive backedges
+  and indirect calls do not contribute transitive counts. These weights guide
+  profitability decisions in both bounded and exhaustive search.
+  The default, `call-depth`, uses the cheaper transitive estimate for unrolling
+  and the existing site weights for inlining. `legacy` restores the original
+  scores. A closed loop has no finite trip count. The finite horizon in
+  `cfg` can favor startup work in a continuously running program.
+- `growth_batch_trials=true` tries compatible same-family choices together.
+  Mixed families and inlining that exposes a counted loop use the existing
+  joint inlining and unrolling search.
+- `growth_local_pricing=true` can price up to 32 alternatives in small
+  linked fragments containing each affected function or caller and its
+  dependencies. It chooses a subset under the predicted byte budget.
+  The compiler checks the actual linked program against both configured
+  limits before accepting a proposal.
+
+By default, `growth_group_tradeoff=true` applies the savings-per-byte
+requirement to the combined proposal. A size decrease in one member can pay
+for growth in another. Set `--opt growth_group_tradeoff=false` to apply the
+requirement to each addition. In that mode the compiler checks uncertain
+additions against a linked prefix. Both modes enforce the same cap on the
+final linked image.
+
+Use `--opt bounded_growth_search=false` to reprice every available alternative
+with whole-program lowering at each step. It uses the selected frequency model
+and bypasses batch trials and local byte prices. In bounded mode, when the
+fast paths cannot select a portfolio, the single-family search allows one
+additional linked probe. Use `growth_order=unroll-first` or
+`growth_order=inline-first` with `--opt` to compare fixed priorities.
+
+The compiler reuses function-local IR stages across growth trials when a
+function's input IR matches. Module-wide passes still recompute reachability
+and call effects, and every candidate uses the exact linked size for the
+growth limit. Use `--opt reuse_function_ir=false` to disable IR reuse. Speculative
+IR copies share frontend type descriptors so that nominal types keep their
+identity across trials. Use `--opt share_ir_snapshot_types=false` to restore
+independent copies of those descriptors.
+
+The final IR checkpoint can reuse a lowered function body when its input
+and the memory effects it depends on are unchanged. Loop alternatives
+reuse function results before assembling a trial module. Use
+`--opt incremental_final_lowering=false` to disable these checkpoints.
+Each resulting image still goes through global layout and the linked-byte
+growth check.
+
+The backend caches relocatable function fragments within each compilation
+(`--opt reuse_function_fragments=false` disables reuse). Every linked trial
+still resolves global addresses, calls, branches and literal tables using
+its own layout. `--opt link_size_bounds=false` disables early rejection of
+literal layouts whose minimum possible size exceeds the current baseline
+or target capacity.
+
+Within a compilation, the linker can reuse an exact text layout when the
+target, emitted text, fixups, symbols and static section layout match.
+Use `--opt reuse_link_layout=false` to disable this cache.
+
+Use `--opt memory_variant_shadow=true` to print JSON diagnostics for the
+alias-aware memory trial on standard error. These report estimated byte and
+hot-path costs, estimator and linked-variant times in nanoseconds, and the
+exact linked-size winner. The estimate tracks distinct live ranges, ABI
+register classes, and spill and frame cost. The diagnostics have no effect
+on the generated image.
+
+Use `--opt memory_variant_estimated_selection=true` to choose between the
+ordinary and alias-aware memory variants using the estimated size before
+emission. The compiler still links the chosen image and checks the exact
+growth limit. The default compares linked sizes. Shadow mode takes precedence
+if both options are enabled.
 
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can

@@ -51,7 +51,7 @@ def _guard_wrapper(fn):
     return None
 
 
-def guard_inline_candidates(module):
+def guard_inline_candidates(module, *, frequency=None):
     sites, edges = _call_sites(module)
     depths = {}
     offers = []
@@ -66,7 +66,7 @@ def guard_inline_candidates(module):
                                        for b in caller.blocks}
             depth = depths[caller.name][label]
             if depth:
-                benefit += (1 + len(fn.params)) * enabled("loop_depth_weight") ** depth
+                benefit += (1 + len(fn.params)) * (frequency(caller, label) if frequency else enabled("loop_depth_weight") ** depth)
         if benefit:
             offers.append(("@guard." + fn.name, benefit))
     return sorted(offers, key=lambda offer: -offer[1])

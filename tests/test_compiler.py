@@ -1824,9 +1824,13 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(measure(max_growth_percent=75, max_growth_bytes=50), inline_only)
         # The joint trial can pass the savings threshold even when the
         # standalone inline does not merit its extra linked bytes.
-        strict = {"max_growth_percent": 75, "min_savings_per_byte": 0.8}
+        strict = {"max_growth_percent": 75, "min_savings_per_byte": 0.8,
+                  "growth_frequency_model": "legacy"}
         self.assertEqual(measure(**strict), combined)
         self.assertGreater(measure(**strict, partial_trip_unrolling=False)[1], inline_only[1])
+        # Pricing all 32 calls makes the standalone inline profitable.
+        # Its subsequent unroll saves 32 steps for 76 more bytes.
+        self.assertEqual(measure(**{**strict, "growth_frequency_model": "cfg"}), inline_only)
         with self.assertRaisesRegex(ValueError, "growth_order"):
             measure(growth_order="invalid")
 

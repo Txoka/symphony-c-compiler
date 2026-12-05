@@ -53,6 +53,19 @@ OPTIMIZATIONS = {
     # When a single growth family is viable, cap additional trials.
     # Disable to rank all viable candidates on every step.
     "bounded_growth_search": True,
+    # Common call-site and loop-entry weights, including exhaustive search.
+    "growth_frequency_model": "call-depth",
+    "growth_batch_trials": True,
+    "reuse_function_fragments": True,
+    "reuse_interference_graphs": True,
+    "reuse_function_ir": True,
+    "incremental_final_lowering": True,
+    "share_ir_snapshot_types": True,
+    "link_size_bounds": True,
+    "reuse_link_layout": True,
+    "growth_local_pricing": True,
+    # Evaluate the estimated savings per byte of a portfolio as a group.
+    "growth_group_tradeoff": True,
     # Price partial inlining of cheap parameter guards in the shared budget.
     "guard_partial_inlining": True,
     # Minimum estimated instructions saved per extra linked byte.
@@ -169,6 +182,8 @@ OPTIMIZATIONS = {
 
     # Consult object and call effects before invalidating an available load.
     "alias_aware_loop_memory": True,
+    "memory_variant_shadow": False,
+    "memory_variant_estimated_selection": False,
 
     # Prove disjoint accesses across bounded affine loop iterations.
     "affine_loop_dependence": True,
@@ -475,6 +490,10 @@ def enabled(name):
 def checked_setting(name, value):
     if name not in OPTIMIZATIONS:
         raise ValueError(f"unknown optimization {name!r}")
+    if name == "growth_frequency_model":
+        if value not in ("legacy", "call-depth", "cfg"):
+            raise ValueError("growth_frequency_model requires legacy, call-depth or cfg")
+        return value
     if name == "growth_order":
         if value not in ("benefit-per-byte", "unroll-first", "inline-first"):
             raise ValueError("growth_order requires benefit-per-byte, unroll-first or inline-first")

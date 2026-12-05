@@ -126,8 +126,8 @@ def compare_artifacts(before, after):
                 })
         if old_measurement.get("status") != "ok" or new_measurement.get("status") != "ok":
             continue
-        for metric in ("image_bytes", "instructions", "compiler_bytes", "output_bytes"):
-            if metric == "instructions" and not comparable:
+        for metric in ("image_bytes", "instructions", "compiler_bytes", "output_bytes", "compile_ns"):
+            if metric in ("instructions", "compile_ns") and not comparable:
                 continue
             if metric not in old_measurement or metric not in new_measurement:
                 continue

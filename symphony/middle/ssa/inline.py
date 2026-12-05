@@ -549,7 +549,7 @@ def inline_call_sites(module, plans):
         visit(name)
 
 
-def forwarding_inline_candidates(module):
+def forwarding_inline_candidates(module, *, frequency=None):
     """Rank small straight-line wrappers by the call boundaries they create."""
     sites, edges = _call_sites(module)
     weight = enabled("loop_depth_weight")
@@ -570,6 +570,7 @@ def forwarding_inline_candidates(module):
     tail_targets = {i.extra for f in module.functions for i in f.instructions
                     if i.op == "direct_tailcall"}
     ranked = []
+    runtime_savings = {}
     for fn in module.functions:
         calls = sites[fn.name]
         if len(calls) < 2 or len(fn.blocks) != 1:
@@ -592,7 +593,10 @@ def forwarding_inline_candidates(module):
             block = next(b for b in caller.blocks if b.label == label)
             position = next(i for i, ins in enumerate(block.instructions) if ins is item)
             benefit = overhead * site_weight(caller, label) * incoming_weight(caller)
-            candidates.append((benefit, (caller.name, label, position)))
+            site = (caller.name, label, position)
+            candidates.append((benefit, site))
+            if frequency:
+                runtime_savings[site] = overhead * frequency(caller, label)
         if not candidates:
             continue
         # A private body can disappear when all its incoming calls are
@@ -618,7 +622,8 @@ def forwarding_inline_candidates(module):
     # Bound the number of full back-end trials. Distinct plans may compose
     # across a chain and share the scheduler's linked-image growth budget.
     ranked.sort(key=lambda r: (-r[0], -r[1], r[2].callee))
-    return [(plan, benefit) for _, benefit, plan in ranked[:enabled("forwarding_inline_trial_limit")]]
+    return [(plan, sum(runtime_savings[s] for s in plan.sites) if frequency else benefit)
+            for _, benefit, plan in ranked[:enabled("forwarding_inline_trial_limit")]]
 
 
 def select_repeated_inline_candidates(module):
@@ -654,7 +659,7 @@ def select_repeated_inline_candidates(module):
     return result
 
 
-def select_hot_constant_argument_helper(module):
+def select_hot_constant_argument_helper(module, *, frequency=None):
     """Find a helper whose loop call sites expose distinct scalar constants."""
     sites, edges = _call_sites(module)
     observable = _observable_addresses(module)
@@ -691,7 +696,8 @@ def select_hot_constant_argument_helper(module):
             continue
         if any(depths[label] == 0 for _, label, _ in calls):
             continue
-        saving = sum(2 * enabled("loop_depth_weight") ** depths[label] for _, label, _ in calls)
+        saving = sum(2 * (frequency(c, label) if frequency else enabled("loop_depth_weight") ** depths[label])
+                     for c, label, _ in calls)
         choices.append((-saving, len(function.instructions), name))
     if choices:
         saving, _, name = min(choices)
@@ -699,7 +705,7 @@ def select_hot_constant_argument_helper(module):
     return None
 
 
-def hot_leaf_inline_candidates(module):
+def hot_leaf_inline_candidates(module, *, frequency=None):
     """Offer one small predicate and one small memory helper for trial."""
     sites, _ = _call_sites(module)
     observable = _observable_addresses(module)
@@ -765,10 +771,12 @@ def hot_leaf_inline_candidates(module):
         if memory not in choices or choice < choices[memory]:
             choices[memory] = choice
     ranks = sorted(rank for _, rank in choices.values())
-    return [(name, -saving) for _, saving, name in ranks]
+    estimates = {fn.name: (2 + len(fn.params)) for fn in module.functions}
+    return [(name, estimates[name] * sum(frequency(c, label) for c, label, _ in sites[name])
+             if frequency else -saving) for _, saving, name in ranks]
 
 
-def repeated_leaf_inline_saving(module, names):
+def repeated_leaf_inline_saving(module, names, *, frequency=None):
     """Estimate call overhead removed by duplicating tiny straight-line leaves."""
     for function in module.functions:
         if function.name not in names:
@@ -792,7 +800,9 @@ def repeated_leaf_inline_saving(module, names):
                              for item in block.instructions)
             for block in function.blocks
         }
-        if any(calls.values()):
+        if frequency:
+            saving += sum(2 * count * frequency(function, label) for label, count in calls.items() if count)
+        elif any(calls.values()):
             cfg = build_cfg(function)
             loops = find_natural_loops(build_dominator_tree(cfg))
             for label, count in calls.items():

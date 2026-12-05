@@ -1,5 +1,10 @@
 """Symphony and Dynphony instruction selection, ABI lowering, and frame construction."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import replace
+from pickle import dumps
+
 from . import isa
 from .abi import ABI
 from .assembler import Assembler, BranchScratchConflict, ConditionalBranchRangeError
@@ -21,6 +26,19 @@ from ...middle.ssa.optimizations import enabled, optimization_settings
 
 
 STACK_GUARD_SCRATCH = isa.Register.R10
+
+
+_fragment_cache = ContextVar("fragment_cache", default=None)
+
+
+@contextmanager
+def reuse_function_fragments():
+    """Scope emitted fragments to one compiler invocation and its trials."""
+    token = _fragment_cache.set({} if enabled("reuse_function_fragments") else None)
+    try:
+        yield
+    finally:
+        _fragment_cache.reset(token)
 
 
 class Backend:
@@ -1155,14 +1173,6 @@ class Backend:
         # A small global allocation across the complete CFG. Values live over a
         # real call use callee-saved homes; ordinary branches preserve r3-r6.
         # Saving only selected registers keeps low-pressure functions inexpensive.
-        scores = {
-            value: sum(len(item.args) for item in definitions.get(value, ()))
-            + sum(
-                instruction.args.count(value)
-                for instruction in instructions
-            )
-            for value in live_values
-        }
         definition_indexes = {}
         use_indexes = {}
         call_indexes = []
@@ -1181,6 +1191,13 @@ class Backend:
                 and instruction.extra in ("*", "/", "%")
             ):
                 call_indexes.append(index)
+
+        # The use index contains one entry per operand, including repeated
+        # operands of the same instruction. Reuse it to price each value.
+        scores = {
+            value: sum(len(item.args) for item in definitions[value]) + len(use_indexes[value])
+            for value in live_values
+        }
 
         pinned = {}
         for index, instruction in enumerate(instructions):
@@ -2028,12 +2045,13 @@ class Backend:
             marks.append(len(a.code))
             self.allocation_ranges[f.name] = segments
 
-    def select_literal_layout(self, assembler, layout):
+    def select_literal_layout(self, assembler, layout, static_key):
         original = self.constant_pool
         sites = assembler.literal_candidates
         baseline = assembler, original
         if not assembler.compare_literals or not (sites or original):
-            assembler.finish(lambda size: layout(size, original)[0])
+            assembler.finish(lambda size: layout(size, original)[0],
+                             static_key=(static_key, tuple(original.values())))
             return baseline
 
         def with_slots(selected):
@@ -2066,8 +2084,16 @@ class Backend:
         failure = None
         for plan in plans:
             asm, pool = plan
+            if best is not None and enabled("link_size_bounds"):
+                minimum, _ = asm.text_size_bounds()
+                _, min_extent, min_size = layout(minimum, pool)
+                if baseline_size is not None and min_size > baseline_size:
+                    continue
+                if min_extent > capacity:
+                    continue
             try:
-                asm.finish(lambda size: layout(size, pool)[0])
+                asm.finish(lambda size: layout(size, pool)[0],
+                           static_key=(static_key, tuple(pool.values())))
             except (ConditionalBranchRangeError, BranchScratchConflict) as exc:
                 failure = exc
                 continue
@@ -2097,11 +2123,87 @@ class Backend:
             count += 1
         return count
 
+    def append_functions(self):
+        cache = _fragment_cache.get()
+        for function in self.module.functions:
+            if cache is None or function.name == "_start":
+                self.function(function)
+                continue
+            key = (
+                dumps(function), self.allow_scratch_reuse,
+                self.alternate_allocations is None or function.name in self.alternate_allocations,
+                enabled("regional_spill_placement"), self.heap_end_symbol,
+                self.far_bss_symbols_key,
+            )
+            fragment = cache.get(key)
+            if fragment is None:
+                fragment = self.emit_fragment(function)
+                # Bound retained alternatives within a compilation.
+                if len(cache) < 4096:
+                    cache[key] = fragment
+            self.append_fragment(function.name, fragment)
+
+    def emit_fragment(self, function):
+        assembler, self.a = self.a, Assembler(self.target)
+        constants, self.constant_pool = self.constant_pool, {}
+        symbols, self.symbol_literals = self.symbol_literals, {}
+        saving, self.regional_saving = self.regional_saving, 0
+        overflow, self.needs_stack_overflow = self.needs_stack_overflow, False
+        private_id, self.private_id = self.private_id, 0
+        try:
+            self.function(function)
+            name = function.name
+            return (
+                self.a, self.constant_pool, self.symbol_literals, self.regional_saving,
+                self.needs_stack_overflow, self.private_id, self.frames[name],
+                name in self.allocation_choices, self.allocation_ranges.get(name),
+                self.allocation_mandatory.get(name),
+            )
+        finally:
+            self.a, self.constant_pool, self.symbol_literals = assembler, constants, symbols
+            self.regional_saving, self.needs_stack_overflow = saving, overflow
+            self.private_id = private_id
+
+    def append_fragment(self, name, fragment):
+        (code, constants, symbols, saving, overflow, private_labels, frame,
+         alternative, ranges, mandatory) = fragment
+        names = {f"@backend.{i}": f"@backend.{self.private_id + i}"
+                 for i in range(1, private_labels + 1)}
+        self.private_id += private_labels
+        a = self.a
+        start = len(a.code)
+        mark = len(a.measurement_offsets)
+        a.code.extend(code.code)
+        for label, offset in code.labels.items():
+            label = names.get(label, label)
+            if label in a.labels:
+                raise CompileError(f"duplicate backend symbol {label}")
+            a.labels[label] = start + offset
+        a.local_labels.update(names.get(label, label) for label in code.local_labels)
+        for dest, fixups in ((a.fixups, code.fixups), (a.literal_candidates, code.literal_candidates)):
+            dest.extend(replace(f, offset=start + f.offset, label=names.get(f.label, f.label),
+                                literal_symbol=names.get(f.literal_symbol, f.literal_symbol))
+                        for f in fixups)
+        a.control_targets.update((start + offset, names.get(label, label))
+                                 for offset, label in code.control_targets.items())
+        a.measurement_offsets.extend(start + offset for offset in code.measurement_offsets)
+        a.known_values.clear()
+        self.constant_pool.update(constants)
+        self.symbol_literals.update(symbols)
+        self.regional_saving += saving
+        self.needs_stack_overflow |= overflow
+        self.frames[name] = frame
+        if alternative:
+            self.allocation_choices.add(name)
+        if ranges is not None:
+            self.allocation_ranges[name] = [(mark + index, region) for index, region in ranges]
+            self.allocation_mandatory[name] = mandatory
+
     def build(self):
         self.target.validate()
         a = self.a
-        for f in self.module.functions:
-            self.function(f)
+        self.far_bss_symbols_key = frozenset(self.far_bss_symbols)
+        self.append_functions()
         if self.needs_stack_overflow:
             a.label("_stack_overflow")
             if self.target.strict_isa:
@@ -2144,7 +2246,12 @@ class Backend:
                 end += 3
             return labels, end, file_size
 
-        a, self.constant_pool = self.select_literal_layout(a, static_layout)
+        static_key = (
+            tuple((g.symbol.key, g.symbol.type.align, len(g.data)) for g in data),
+            tuple((g.symbol.key, g.symbol.type.align, len(g.data)) for g in bss),
+            bss_alignment, needs_heap, tuple(self.symbol_literals.values()),
+        )
+        a, self.constant_pool = self.select_literal_layout(a, static_layout, static_key)
         self.a = a
         for name, segments in self.allocation_ranges.items():
             costs = {}

@@ -789,6 +789,28 @@ class OptimizationTests(unittest.TestCase):
         })
         self.assertEqual(conflicts, {0: {2}})
 
+    def test_interference_cache_remaps_live_sets_and_invalidates_changed_operands(self):
+        from copy import deepcopy
+        from symphony.middle.ssa import allocate
+
+        function = FunctionIR("alloc", [], [], [BasicBlock("entry", [
+            Instruction("param", 0, type=INT),
+            Instruction("direct_call", 1, type=INT, extra="callee"),
+            Instruction("return", args=(0,), type=INT),
+        ])], 2)
+        clone = deepcopy(function)
+        with (allocate.reuse_interference_graphs(),
+              patch.object(allocate, "_build_interference_graph",
+                           wraps=allocate._build_interference_graph) as build):
+            graph, across = interference_graph(function, live_through={})
+            through = {}
+            self.assertEqual(interference_graph(clone, live_through=through), (graph, across))
+            self.assertEqual(through[id(clone.blocks[0].instructions[1])], {0})
+            self.assertEqual(build.call_count, 1)
+            clone.blocks[0].instructions[-1].args = (1,)
+            self.assertEqual(interference_graph(clone, live_through={})[1], set())
+            self.assertEqual(build.call_count, 2)
+
     def test_allocator_does_not_treat_cfg_edge_as_call_clobber(self):
         function = FunctionIR("edge", [], [], [
             BasicBlock("entry", [

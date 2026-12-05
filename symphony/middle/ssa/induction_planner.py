@@ -1,12 +1,12 @@
 """Compare complete induction forms with setup, loop work and live ranges."""
 
-from copy import deepcopy
+from dataclasses import replace
 
 from ..analysis.cfg import build_cfg
 from ..analysis.dominance import build_dominator_tree, find_natural_loops
 from ..analysis.profitability import live_pressure_by_block
 from ..analysis.scalar_evolution import counted_range
-from ..ir import Instruction
+from ..ir import BasicBlock, Instruction
 from .induction import (
     _insert_before_terminator, _step_from, convert_pointer_limit_loops,
     reduce_induction_strength, scale_bounded_inductions,
@@ -151,17 +151,28 @@ def plan_inductions(function, clean):
             choices.append(_cursor)
         if enabled("pointer_limit_loops"):
             choices.append(_end_test)
-        original_cost = best_cost = _cost(function, loop, weight)
+        original_cost = best_cost = None
         best = None
+        labels = {block.label for block in function.blocks}
         for transform in choices:
-            variant = deepcopy(function)
+            # These transforms and scalar cleanup edit block lists and
+            # instruction fields. Their types and operand payloads are read-only.
+            variant = replace(function, blocks=[
+                BasicBlock(block.label, [
+                    Instruction(item.op, item.dst, item.args, item.type, item.extra)
+                    for item in block.instructions
+                ])
+                for block in function.blocks
+            ])
             if not transform(variant, header_label=loop.header):
                 continue
             clean(variant)
             # The estimate relies on stable block identities. Leave CFG-changing
             # transformations to their existing dedicated profitability checks.
-            if {block.label for block in variant.blocks} != {block.label for block in function.blocks}:
+            if {block.label for block in variant.blocks} != labels:
                 continue
+            if original_cost is None:
+                original_cost = best_cost = _cost(function, loop, weight)
             cost = _cost(variant, loop, weight)
             if cost < best_cost:
                 best_cost, best = cost, variant
