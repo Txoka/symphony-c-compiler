@@ -1,6 +1,8 @@
 """CFG liveness and interference analysis for SSA register allocation."""
 
 from collections import defaultdict, deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from ..analysis.cfg import build_cfg
 from .optimizations import enabled
@@ -74,6 +76,18 @@ def integer_register_casts(instructions):
     return casts
 
 
+_interference_cache = ContextVar("interference_cache", default=None)
+
+
+@contextmanager
+def reuse_interference_graphs():
+    token = _interference_cache.set({} if enabled("reuse_interference_graphs") else None)
+    try:
+        yield
+    finally:
+        _interference_cache.reset(token)
+
+
 def interference_graph(function, *, live_through=None):
     """Return ``(graph, live_across_call)`` for values in *function*.
 
@@ -82,6 +96,39 @@ def interference_graph(function, *, live_through=None):
     arithmetic operations lowered as calls require a callee-saved home.
     """
     cfg = build_cfg(function)
+    cache = _interference_cache.get()
+    if cache is None:
+        return _build_interference_graph(function, cfg, live_through)
+
+    # Graphs are independent of ABI register choices. Effects of instruction
+    # identity are confined to the caller's live-through lookup.
+    key = (
+        live_through is not None, enabled("accurate_call_result_liveness"),
+        enabled("representation_preserving_integer_casts"),
+        tuple((block.label, tuple(block.successors), tuple(
+            (item.op, item.dst, item.args, item.type,
+             item.extra if item.op == "binary" else None)
+            for item in block.instructions
+        )) for block in cfg.blocks),
+    )
+    cached = cache.get(key)
+    if cached is not None:
+        graph, across, through = cached
+        if live_through is not None:
+            items = (item for block in cfg.blocks for item in block.instructions)
+            live_through.update((id(item), values) for item, values in zip(items, through, strict=True))
+        return graph, across
+
+    graph, across = _build_interference_graph(function, cfg, live_through)
+    if len(cache) < 1024:
+        through = None if live_through is None else tuple(
+            live_through[id(item)] for block in cfg.blocks for item in block.instructions
+        )
+        cache[key] = graph, across, through
+    return graph, across
+
+
+def _build_interference_graph(function, cfg, live_through):
     # Entry parameters are initialized by the prologue.  Their textual block
     # may also be a loop header, but revisiting that label does not redefine
     # them, so they must not kill their own live range on a back-edge.

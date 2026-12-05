@@ -43,6 +43,7 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.allocate import reuse_interference_graphs
 from .middle.ssa.loop_scalars import forward_loop_scalars
 from .middle.ssa.sink import sink_conditional_loads
 from .middle.ssa.predicate_edges import thread_predicate_edges
@@ -312,7 +313,7 @@ class Compiler:
 
     def finish(self, frontend) -> Compilation:
         with (optimization_settings(self.optimizations), reuse_function_fragments(),
-              reuse_link_layouts(), _reuse_function_stages()):
+              reuse_link_layouts(), _reuse_function_stages(), reuse_interference_graphs()):
             result = self._optimize(frontend)
             if (optimization_enabled("short_address_function_layout") and not self.target.pic
                     and self.target.load_address < 0x10000

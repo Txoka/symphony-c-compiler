@@ -57,6 +57,7 @@ OPTIMIZATIONS = {
     "growth_frequency_model": "call-depth",
     "growth_batch_trials": True,
     "reuse_function_fragments": True,
+    "reuse_interference_graphs": True,
     "reuse_function_ir": True,
     "share_ir_snapshot_types": True,
     "link_size_bounds": True,
