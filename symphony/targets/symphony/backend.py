@@ -7,8 +7,15 @@ from .assembly import render_assembly
 from .strict import decode_text
 from .layout import backedge_layout
 from .config import Image, Target
+from ...middle.analysis.cfg import build_cfg
+from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.model import CompileError, align_up
-from ...middle.ssa.allocate import copy_coalescing_groups, integer_register_casts, interference_graph
+from ...middle.ssa.allocate import (
+    copy_coalescing_groups,
+    integer_register_casts,
+    interference_graph,
+    register_clobber_conflicts,
+)
 from ...middle.ssa.optimizations import enabled
 
 
@@ -39,7 +46,21 @@ class Backend:
         )
         self.bss_clear_unroll = None
         self.sp_frame = None
+        self.last_spill = None
+        self.frame_addresses = {}
         self.select_bss_sections()
+        self.symbol_literals = {}
+        self.far_bss_symbols = set()
+        if (
+            enabled("wide_bss_address_pool") and not target.pic
+            and target.load_address <= 0xFFFF
+        ):
+            offset = 0
+            for global_ in self.bss_globals():
+                offset = align_up(offset, global_.symbol.type.align)
+                if target.load_address + offset > 0xFFFF:
+                    self.far_bss_symbols.add(global_.symbol.key)
+                offset += global_.symbol.type.size
 
     def unique(self):
         self.private_id += 1
@@ -419,15 +440,72 @@ class Backend:
 
         return False
 
+    def _frame_address_is_live(self, prior, base, register):
+        """Check that the straight-line code since setup preserves both registers."""
+        position, label_count, fixup_count = prior
+        a = self.a
+        if (
+            not 0 <= len(a.code) - position <= 64 or label_count != len(a.labels)
+            or fixup_count != len(a.fixups)
+        ):
+            return False
+        protected = {isa.register_name(base), isa.register_name(register)}
+        for _, name, operands in decode_text(a.code[position:], self.target):
+            if name in ("cmp", "store_8", "store_16", "store_32"):
+                continue
+            if name not in isa.ALU and name not in ("load_8", "load_16", "load_32"):
+                return False
+            if operands[0] in protected:
+                return False
+        return True
+
     def slot_address(self, offset, r=7):
+        a = self.a
+        base = ABI.frame_pointer if self.sp_frame is None else isa.Register.SP
+        key = base, offset, self.sp_frame
+        reuse = enabled("reuse_frame_address_registers") and r not in (
+            base, ABI.status_register,
+        )
+        if reuse:
+            saved = self.frame_addresses.get(r)
+            if saved is not None and saved[0] == key and self._frame_address_is_live(
+                saved[1], base, r
+            ):
+                return
         if self.sp_frame is not None:
-            self.a.emit(isa.alu("add", r, 14, self.sp_frame - offset, True))
-            return
-        if offset <= 0xFFFF:
-            self.a.emit(isa.alu("sub", r, ABI.frame_pointer, offset, True))
+            a.emit(isa.alu("add", r, base, self.sp_frame - offset, True))
+        elif offset <= 0xFFFF:
+            a.emit(isa.alu("sub", r, base, offset, True))
         else:
-            self.a.emit(isa.cheap_constant(r, offset))
-            self.a.emit(isa.alu("sub", r, ABI.frame_pointer, r))
+            a.emit(isa.cheap_constant(r, offset))
+            a.emit(isa.alu("sub", r, base, r))
+        if reuse:
+            self.frame_addresses[r] = key, (len(a.code), len(a.labels), len(a.fixups))
+
+    def folded_frame_address(self, operator, left, right, destination):
+        """Emit a frame address plus a constant with one immediate operation."""
+        if operator not in ("+", "-"):
+            return False
+        definition = self.rematerialized.get(left)
+        if operator == "+" and (definition is None or definition.op != "local_addr"):
+            left, right = right, left
+            definition = self.rematerialized.get(left)
+        constant = self.rematerialized.get(right)
+        if definition is None or definition.op != "local_addr" or constant is None or constant.op != "const":
+            return False
+        adjustment = constant.extra if operator == "+" else -constant.extra
+        displacement = adjustment - self.locals[definition.extra]
+        base = ABI.frame_pointer
+        if self.sp_frame is not None:
+            base = isa.Register.SP
+            displacement += self.sp_frame
+        if abs(displacement) > 0xFFFF:
+            return False
+        self.a.emit(isa.alu(
+            "add" if displacement >= 0 else "sub", destination, base,
+            abs(displacement), True,
+        ))
+        return True
 
     def emit_value_constant(self, register, value):
         code = isa.cheap_constant(register, value)
@@ -442,6 +520,13 @@ class Backend:
         else:
             self.a.emit(code)
 
+    def emit_symbol_address(self, register, symbol):
+        if symbol in self.far_bss_symbols:
+            label = self.symbol_literals.setdefault(symbol, f"@address.{symbol}")
+            self.a.load_constant(register, 0, label, literal_symbol=symbol)
+        else:
+            self.a.address(register, symbol)
+
     def get(self, v, r, *, use_destination_for_address=False):
         if v in self.register_values:
             source = self.register_values[v]
@@ -453,10 +538,19 @@ class Backend:
             if definition.op == "const":
                 self.emit_value_constant(r, definition.extra)
             elif definition.op == "global_addr":
-                self.a.address(r, definition.extra)
+                self.emit_symbol_address(r, definition.extra)
             elif definition.op == "local_addr":
                 self.slot_address(self.locals[definition.extra], r)
             return
+        # A label or emitted instruction can invalidate the incoming register.
+        if self.last_spill is not None:
+            slot, source, position, label_count = self.last_spill
+            if (self.temp_offsets[v], len(self.a.code), len(self.a.labels)) == (
+                slot, position, label_count
+            ):
+                if r != source:
+                    self.a.emit(isa.mov(r, source))
+                return
         address = r if use_destination_for_address else ABI.scratch_register
         self.slot_address(self.temp_offsets[v], address)
         self.a.emit(isa.load(4, r, address))
@@ -510,8 +604,11 @@ class Backend:
                 self.a.emit(isa.mov(destination, r))
             return
         if v in self.temp_offsets:
-            self.slot_address(self.temp_offsets[v])
+            slot = self.temp_offsets[v]
+            self.slot_address(slot)
             self.a.emit(isa.store(4, 7, r))
+            if enabled("adjacent_spill_forwarding") and r != ABI.scratch_register:
+                self.last_spill = slot, r, len(self.a.code), len(self.a.labels)
 
     def u16_constant(self, value):
         seen = set()
@@ -528,39 +625,50 @@ class Backend:
             value = definition.args[0]
         return None
 
-    def intrinsic(self, instruction):
-        """Emit a device operation. Value-producing instructions return in r1."""
+    def intrinsic(self, instruction, result=1):
+        """Emit a device operation with its selected operand registers."""
         a = self.a
         name = instruction.extra
         args = instruction.args
+        direct = enabled("direct_device_operands") and enabled("direct_register_operands")
         if name == "input":
-            a.emit(isa.input_(1))
+            a.emit(isa.input_(result))
         elif name == "output":
             immediate = self.u16_constant(args[0])
             if immediate is None:
-                self.get(args[0], 1)
-                a.emit(isa.output(1))
+                source = self.operand_register(args[0], 1) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                a.emit(isa.output(source))
             else:
                 a.emit(isa.output(immediate, True))
         elif name == "keyboard":
-            a.emit(isa.keyboard(1))
+            a.emit(isa.keyboard(result))
         elif name == "screen":
-            self.get(args[0], 1)
             immediate = self.u16_constant(args[1])
-            if immediate is None:
-                self.get(args[1], 2)
-                a.emit(isa.screen(1, 2))
+            if immediate is None and direct:
+                setting, value = self.operand_registers(*args)
+                a.emit(isa.screen(setting, value))
             else:
-                a.emit(isa.screen(1, immediate, True))
+                setting = self.operand_register(args[0], 1) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                if immediate is None:
+                    self.get(args[1], 2)
+                    a.emit(isa.screen(setting, 2))
+                else:
+                    a.emit(isa.screen(setting, immediate, True))
         elif name in ("time", "time_low", "time_high"):
-            a.emit(isa.time(name == "time_high", 1))
+            a.emit(isa.time(name == "time_high", result))
         elif name == "persistent_load":
             immediate = self.u16_constant(args[0])
             if immediate is None:
-                self.get(args[0], 1)
-                a.emit(isa.persistent_load(1, 1))
+                address = self.operand_register(args[0], result) if direct else 1
+                if not direct:
+                    self.get(args[0], 1)
+                a.emit(isa.persistent_load(result, address))
             else:
-                a.emit(isa.persistent_load(1, immediate, True))
+                a.emit(isa.persistent_load(result, immediate, True))
         elif name == "persistent_store":
             immediate = self.u16_constant(args[0])
             self.get(args[1], 1)
@@ -805,31 +913,36 @@ class Backend:
             self.a.emit(isa.alu("lsl", r, r, shift, True))
             self.a.emit(isa.alu("asr" if t.signed else "lsr", r, r, shift, True))
 
-    def comparison(self, op, signed, immediate=None):
-        jumps = {
-            "==": "je",
-            "!=": "jne",
-            "<": "jl" if signed else "jb",
-            "<=": "jle" if signed else "jbe",
-            ">": "jg" if signed else "ja",
-            ">=": "jge" if signed else "jae",
-        }
+    def comparison(self, op, signed, left=1, right=2, *, immediate=False, result=1):
+        flags = ABI.status_register
+        if enabled("compare_flag_extraction"):
+            # Equality is flag bit 0, unsigned less-than bit 1, and
+            # signed less-than bit 2. A register comparison can swap
+            # operands to extract greater-than using the same flag.
+            # Leave comparisons against zero to the independently
+            # switchable nonzero materialization path.
+            if op == "==" or (op == "!=" and not (immediate and right == 0)):
+                self.a.emit(isa.alu("cmp", flags, left, right, immediate))
+                self.a.emit(isa.alu("and", result, flags, 1, True))
+                if op == "!=":
+                    self.a.emit(isa.alu("xor", result, result, 1, True))
+                return
+            if op == "<" or (op == ">" and not immediate):
+                if op == ">":
+                    left, right = right, left
+                self.a.emit(isa.alu("cmp", flags, left, right, immediate))
+                self.a.emit(isa.alu("lsr", result, flags, 2 if signed else 1, True))
+                if not signed:
+                    self.a.emit(isa.alu("and", result, result, 1, True))
+                return
         yes, end = self.unique(), self.unique()
-        self.a.emit(
-            isa.alu(
-                "cmp",
-                15,
-                1,
-                immediate if immediate is not None else 2,
-                immediate is not None,
-            )
-        )
-        self.a.branch(jumps[op], yes)
+        self.a.emit(isa.alu("cmp", flags, left, right, immediate))
+        self.a.branch(self.condition_jump(op, signed), yes)
         compact = enabled("compact_boolean_materialization")
-        self.a.emit(isa.mov(1, 0) if compact else isa.constant(1, 0))
+        self.a.emit(isa.mov(result, 0) if compact else isa.constant(result, 0))
         self.a.branch("jmp", end)
         self.a.label(yes)
-        self.a.emit(isa.mov(1, 1, True) if compact else isa.constant(1, 1))
+        self.a.emit(isa.mov(result, 1, True) if compact else isa.constant(result, 1))
         self.a.label(end)
 
     @staticmethod
@@ -902,6 +1015,48 @@ class Backend:
                 registers.update((value, register) for value in group)
             else:
                 self.reuse_leaf_operands = True
+
+    def exchange_hot_spill(self, function, groups, group_graph, across_calls, pinned):
+        """Exchange a hot spill with a cold register web when one blocks it."""
+        cfg = build_cfg(function)
+        loops = find_natural_loops(build_dominator_tree(cfg))
+        if not loops:
+            return
+
+        depth_by_block = {
+            block.label: sum(block.label in loop.blocks for loop in loops)
+            for block in cfg.blocks
+        }
+        depths, references = {}, {}
+        for block in cfg.blocks:
+            depth = depth_by_block[block.label]
+            for item in block.instructions:
+                for value in (*item.args, item.dst):
+                    if value is not None:
+                        depths[value] = max(depths.get(value, 0), depth)
+                        references[value] = references.get(value, 0) + 1
+        homes = [self.register_values.get(min(group)) for group in groups]
+        hotness = [max(depths.get(value, 0) for value in group) for group in groups]
+        costs = [sum(references.get(value, 0) for value in group) for group in groups]
+        for index in sorted(range(len(groups)), key=lambda i: (-hotness[i], -costs[i], i)):
+            if homes[index] is not None or not hotness[index] or groups[index] & across_calls:
+                continue
+            conflicts = {}
+            for neighbour in group_graph[index]:
+                home = homes[neighbour]
+                if home in (3, 4, 5, 6):
+                    conflicts.setdefault(home, []).append(neighbour)
+            for home, occupants in sorted(conflicts.items()):
+                if len(occupants) != 1:
+                    continue
+                cold = occupants[0]
+                if hotness[cold] != 0 or costs[cold] >= costs[index] or groups[cold] & pinned.keys():
+                    continue
+                for value in groups[cold]:
+                    del self.register_values[value]
+                self.register_values.update((value, home) for value in groups[index])
+                homes[cold], homes[index] = None, home
+                break
 
     def prepare_frame(self, f):
         """Lay out addressable objects and spill slots for live values."""
@@ -1005,8 +1160,21 @@ class Backend:
             and not self.target.pic and not call_indexes
             and len(f.params) <= len(ABI.argument_registers)
         )
-        live_through = {} if reuse_arguments else None
+        explicit_clobbers = (
+            enabled("explicit_call_register_constraints")
+            and enabled("accurate_call_result_liveness")
+        )
+        live_through = {} if reuse_arguments or explicit_clobbers else None
         graph, across_calls = interference_graph(f, live_through=live_through)
+        hard_conflicts = {}
+        if explicit_clobbers:
+            call_registers = ABI.caller_saved | {ABI.link_register}
+            # Tail calls leave the function, so there is no live-through edge.
+            clobbers = {
+                id(instructions[index]): call_registers for index in call_indexes
+                if instructions[index].op not in ("tailcall", "direct_tailcall")
+            }
+            hard_conflicts = register_clobber_conflicts(live_through, clobbers)
         groups = copy_coalescing_groups(f, live_values, graph, pinned)
         group_for = {
             value: index for index, group in enumerate(groups) for value in group
@@ -1031,7 +1199,6 @@ class Backend:
                 -len(group_graph[group]), -group_scores[group], min(groups[group])
             ),
         )
-        self.register_values = dict(pinned)
         callee_registers = [8, 9]
         # Guard branches may need scratch before any registers can be saved.
         if not self.target.checks_fixed_stack_growth:
@@ -1055,34 +1222,137 @@ class Backend:
         )
         if sp_frame_eligible:
             callee_registers.append(ABI.frame_pointer)
-        for group in ordered:
-            values = groups[group]
-            assigned = {
-                self.register_values[value]
-                for value in values
-                if value in self.register_values
-            }
-            if assigned:
-                register = next(iter(assigned))
-                self.register_values.update((value, register) for value in values)
-                continue
-            forbidden = {
-                self.register_values.get(other)
-                for neighbour in group_graph[group]
-                for other in groups[neighbour]
-            }
-            choices = (
-                callee_registers
-                if any(value in across_calls for value in values)
-                else [3, 4, 5, 6, *callee_registers]
+
+        def color(order):
+            registers = dict(pinned)
+            for group in order:
+                values = groups[group]
+                assigned = {
+                    registers[value]
+                    for value in values
+                    if value in registers
+                }
+                if assigned:
+                    register = next(iter(assigned))
+                    registers.update((value, register) for value in values)
+                    continue
+                forbidden = {
+                    registers.get(other)
+                    for neighbour in group_graph[group]
+                    for other in groups[neighbour]
+                }
+                if explicit_clobbers:
+                    for value in values:
+                        forbidden.update(hard_conflicts.get(value, ()))
+                choices = [3, 4, 5, 6, *callee_registers]
+                if not explicit_clobbers and any(value in across_calls for value in values):
+                    choices = callee_registers
+                register = next((item for item in choices if item not in forbidden), None)
+                if register is not None:
+                    registers.update((value, register) for value in values)
+            return registers
+
+        self.register_values = color(ordered)
+        if enabled("loop_weighted_register_allocation") and not self.target.pic:
+            cfg = build_cfg(f)
+            loops = find_natural_loops(build_dominator_tree(cfg))
+            if loops:
+                references = [0] * len(groups)
+                heat = [0] * len(groups)
+                for block in cfg.blocks:
+                    depth = sum(block.label in loop.blocks for loop in loops)
+                    for item in block.instructions:
+                        for value in (*item.args, item.dst):
+                            group = group_for.get(value)
+                            if group is not None:
+                                references[group] += 1
+                                heat[group] += 10 ** depth
+                if any(
+                    heat[i] > references[i] and min(group) not in self.register_values
+                    for i, group in enumerate(groups)
+                ):
+                    weighted_order = sorted(
+                        ordered, key=lambda group: (
+                            -heat[group], -len(group_graph[group]), min(groups[group]),
+                        ),
+                    )
+                    candidate = color(weighted_order)
+
+                    def spill_cost(registers):
+                        spilled = [
+                            i for i, group in enumerate(groups) if min(group) not in registers
+                        ]
+                        return sum(heat[i] for i in spilled), sum(references[i] for i in spilled)
+
+                    old_hot, old_references = spill_cost(self.register_values)
+                    new_hot, new_references = spill_cost(candidate)
+                    # Spill references are a proxy for generated code. Require
+                    # a substantial reduction in both costs because register
+                    # moves and callee saves can offset small gains.
+                    if new_hot * 2 <= old_hot and new_references * 2 <= old_references:
+                        ordered = weighted_order
+                        self.register_values = candidate
+        if enabled("hot_spill_exchange"):
+            self.exchange_hot_spill(f, groups, group_graph, across_calls, pinned)
+        if enabled("link_register_hot_spills") and not self.target.pic:
+            has_call = any(
+                item.op in ("call", "direct_call")
+                or (item.op == "binary" and item.extra in ("*", "/", "%"))
+                for item in instructions
             )
-            register = next((item for item in choices if item not in forbidden), None)
-            if register is not None:
-                self.register_values.update((value, register) for value in values)
+            never_returns = f.name == "_start" and all(
+                item.op not in ("return", "tailcall", "direct_tailcall") for item in instructions
+            )
+            if (has_call or never_returns) and not any(
+                item.op == "intrinsic" and item.extra == "jump" for item in instructions
+            ):
+                cfg = build_cfg(f)
+                loops = find_natural_loops(build_dominator_tree(cfg))
+                heat = {}
+                for block in cfg.blocks:
+                    depth = sum(block.label in loop.blocks for loop in loops)
+                    if depth:
+                        for item in block.instructions:
+                            for value in (*item.args, item.dst):
+                                if value in group_for:
+                                    group = group_for[value]
+                                    heat[group] = heat.get(group, 0) + 4 ** depth
+                assigned = set()
+                for index in sorted(heat, key=lambda group: (-heat[group], group)):
+                    group = groups[index]
+                    if (
+                        group & self.register_values.keys() or group & across_calls
+                        or assigned & group_graph[index]
+                    ):
+                        continue
+                    self.register_values.update((value, ABI.link_register) for value in group)
+                    assigned.add(index)
+
         if reuse_arguments:
             self.reuse_leaf_argument_registers(
                 instructions, [groups[index] for index in ordered], graph, live_through
             )
+
+        if enabled("short_lived_return_registers"):
+            for block in f.blocks:
+                for call, consumer in zip(block.instructions, block.instructions[1:]):
+                    value = call.dst
+                    group = group_for.get(value)
+                    if (
+                        call.op in ("call", "direct_call")
+                        and group is not None and len(groups[group]) == 1
+                        and value not in pinned and (
+                            ABI.return_register not in hard_conflicts.get(value, ())
+                            if explicit_clobbers else value not in across_calls
+                        )
+                        and consumer.op in ("branch_if", "cbranch_if", "halt", "return")
+                        and value in consumer.args and len(use_indexes[value]) == 1
+                        and all(
+                            self.register_values.get(other) != ABI.return_register
+                            for other in graph.get(value, ())
+                        )
+                    ):
+                        self.register_values[value] = ABI.return_register
 
         # The same interference checks that made a web safe to coalesce
         # in a register also let an entirely spilled web share one word.
@@ -1108,6 +1378,8 @@ class Backend:
         a.label(f.name)
         self.sp_frame = None
         self.reuse_leaf_operands = False
+        self.last_spill = None
+        self.frame_addresses.clear()
         instructions = f.instructions
         for instruction in instructions:
             if instruction.op == "init_pic":
@@ -1160,7 +1432,7 @@ class Backend:
             for instruction in instructions
         )
         saved_registers = sorted({
-            register for register in self.register_values.values() if register >= 8
+            register for register in self.register_values.values() if register in ABI.callee_saved
         })
         staged_seventh = len(f.params) >= len(ABI.argument_registers)
         self.frames[f.name] = (
@@ -1339,6 +1611,40 @@ class Backend:
                 continue
             elif op == "zero":
                 self.get(i.args[0], 1)
+                if enabled("small_aligned_zeroing") and i.extra <= 12:
+                    definition = self.rematerialized.get(i.args[0])
+                    alignment = (
+                        min(4, definition.type.base.align)
+                        if definition is not None and definition.op == "local_addr"
+                        else 1
+                    )
+                    widths = []
+                    remaining = i.extra
+                    for width in (4, 2, 1):
+                        if width <= alignment:
+                            count, remaining = divmod(remaining, width)
+                            widths.extend([width] * count)
+                    if len(widths) <= 3:
+                        for index, width in enumerate(widths):
+                            a.emit(isa.store(width, 1, 0))
+                            if index + 1 < len(widths):
+                                a.emit(isa.alu("add", 1, 1, width, True))
+                        continue
+                if enabled("local_zero_fill_idioms") and i.extra > 0:
+                    definition = self.rematerialized.get(i.args[0])
+                    width = 1
+                    if definition is not None and definition.op == "local_addr":
+                        offset = self.locals[definition.extra]
+                        width = next(size for size in (4, 2, 1) if offset % size == i.extra % size == 0)
+                    a.emit(isa.cheap_constant(2, i.extra // width))
+                    loop = self.unique()
+                    a.label(loop)
+                    a.emit(isa.store(width, 1, 0))
+                    a.emit(isa.alu("add", 1, 1, width, True))
+                    a.emit(isa.alu("sub", 2, 2, 1, True))
+                    a.emit(isa.alu("cmp", 15, 2, 0))
+                    a.branch("jne", loop)
+                    continue
                 a.emit(isa.cheap_constant(2, i.extra))
                 loop, end = self.unique(), self.unique()
                 a.label(loop)
@@ -1369,6 +1675,11 @@ class Backend:
                     ))
             elif op == "binary":
                 left, right = i.args
+                if enabled("folded_frame_addresses"):
+                    destination = self.register_values.get(i.dst, 1)
+                    if self.folded_frame_address(i.extra, left, right, destination):
+                        self.put(i.dst, destination)
+                        continue
                 if i.extra == "+" and not self.target.pic and enabled("symbolic_add_immediates"):
                     # An indexed address can add its base without a separate
                     # materialization when the final symbol fits in U16.
@@ -1378,7 +1689,12 @@ class Backend:
                             destination = self.register_values.get(i.dst, 1)
                             source = self.operand_register(offset, 1)
                             scratch = 2 if operand_scratch == source == 1 else operand_scratch
-                            a.add_symbol(destination, source, definition.extra, scratch)
+                            symbol = definition.extra
+                            if symbol in self.far_bss_symbols:
+                                self.emit_symbol_address(scratch, symbol)
+                                a.emit(isa.alu("add", destination, source, scratch))
+                            else:
+                                a.add_symbol(destination, source, symbol, scratch)
                             self.put(i.dst, destination)
                             break
                     else:
@@ -1403,10 +1719,33 @@ class Backend:
                                 left, right = right, left
                                 immediate = value
                 if i.extra in ("==", "!=", "<", "<=", ">", ">="):
-                    self.get(left, 1)
-                    if immediate is None:
-                        self.get(right, 2)
-                    self.comparison(i.extra, i.type.signed, immediate)
+                    if enabled("allocated_comparison_operands") and enabled("direct_register_operands"):
+                        result_register = self.register_values.get(i.dst, 1)
+                        if immediate is None:
+                            lhs, rhs = self.operand_registers(left, right)
+                        else:
+                            lhs = self.operand_register(left, operand_scratch)
+                            rhs = immediate
+                    else:
+                        self.get(left, 1)
+                        lhs, rhs = 1, 2
+                        if immediate is None:
+                            self.get(right, 2)
+                        else:
+                            rhs = immediate
+                    if (
+                        enabled("branchless_nonzero_materialization")
+                        and i.extra == "!=" and immediate == 0 and lhs != result_register
+                    ):
+                        # Either x or -x has its high bit set for every nonzero x.
+                        a.emit(isa.alu("sub", result_register, 0, lhs))
+                        a.emit(isa.alu("or", result_register, result_register, lhs))
+                        a.emit(isa.alu("lsr", result_register, result_register, 31, True))
+                    else:
+                        self.comparison(
+                            i.extra, i.type.signed, lhs, rhs,
+                            immediate=immediate is not None, result=result_register,
+                        )
                 elif i.extra in ("*", "/", "%"):
                     self.get(left, 1)
                     self.get(right, 2)
@@ -1522,8 +1861,12 @@ class Backend:
                 )
                 continue
             elif op == "intrinsic":
-                self.intrinsic(i)
-                self.normalize(1, i.type)
+                if enabled("direct_device_operands") and enabled("direct_register_operands") and i.extra in (
+                    "input", "keyboard", "time", "time_low", "time_high", "persistent_load",
+                ):
+                    result_register = self.register_values.get(i.dst, 1)
+                self.intrinsic(i, result_register)
+                self.normalize(result_register, i.type)
             elif op == "branch_if":
                 truthy, target_label = i.extra
                 register = self.operand_register(i.args[0], operand_scratch)
@@ -1597,7 +1940,7 @@ class Backend:
                 end = align_up(end, g.symbol.type.align)
                 labels[g.symbol.key] = end
                 end += len(g.data)
-            for label in self.constant_pool.values():
+            for label in (*self.constant_pool.values(), *self.symbol_literals.values()):
                 address = align_up(end, 4)
                 labels[label] = address
                 if self.target.load_address + address <= 0xFFFF:
@@ -1623,7 +1966,12 @@ class Backend:
         for g in data:
             a.emit_data(bytes(a.labels[g.symbol.key] - len(a.code)))
             a.emit_data(g.data)
-        for value, label in self.constant_pool.items():
+        literals = list(self.constant_pool.items())
+        literals.extend(
+            (self.target.load_address + a.labels[symbol], label)
+            for symbol, label in self.symbol_literals.items()
+        )
+        for value, label in literals:
             address = a.labels[label]
             if self.target.load_address + address > 0xFFFF:
                 del a.labels[label]

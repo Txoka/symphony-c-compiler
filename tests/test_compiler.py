@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from symphony import (
@@ -753,6 +754,34 @@ class ExecutionTests(unittest.TestCase):
             0x10100,
         )
 
+    def test_counted_local_zero_fill_stays_within_the_array(self):
+        source = """
+            int main(void) {
+                unsigned char bytes[16];
+                bytes[0] = 3;
+                bytes[15] = 7;
+                for (int i = 1; i < 15; ++i) bytes[i] = 0;
+                int index = input();
+                return bytes[0] + bytes[15] + bytes[index];
+            }
+        """
+        for index, expected in ((0, 13), (8, 10), (15, 17)):
+            run(source, expected, inputs=(index,))
+
+    def test_private_aggregate_byte_facts_respect_join_and_escape(self):
+        source = """
+            struct pair { unsigned short a, b; };
+            void change(struct pair *p, int value) { p->b = value; }
+            int main(void) {
+                unsigned int x = input();
+                struct pair p = {12, 9};
+                if (x != 0) change(&p, x);
+                return p.a + p.b;
+            }
+        """
+        for inputs, expected in (((0,), 21), ((1,), 13), ((65535,), 65547)):
+            run(source, expected, inputs=inputs)
+
     def test_stack_passed_arguments(self):
         source = """
             int sum8(int a,int b,int c,int d,int e,int f,int g,int h) {
@@ -760,11 +789,12 @@ class ExecutionTests(unittest.TestCase):
             }
             int (*call8)(int,int,int,int,int,int,int,int)=sum8;
             int main(void) {
-                return call8(1,2,3,4,5,6,7,8)
+                int h = input();
+                return call8(1,2,3,4,5,6,7,h)
                      + call8(1,1,1,1,1,1,1,1);
             }
         """
-        result, machine = run(source, 44)
+        result, machine = run(source, 44, inputs=(8,))
         self.assertIn("sum8", result.image.symbols)
         self.assertEqual(machine.regs[14], 0)
         run(
@@ -1657,17 +1687,67 @@ class EncodingTests(unittest.TestCase):
         self.assertLess(execute(pointer_limited)[2], execute(indexed)[2])
         self.assertLessEqual(len(pointer_limited.image.binary), len(indexed.image.binary))
 
+    def test_branchless_nonzero_checks_all_bits(self):
+        source = """
+            int main(void) {
+                unsigned value = input();
+                output(value != 0u);
+                return value;
+            }
+        """
+        for value in (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF):
+            with self.subTest(value=value):
+                with patch.dict(OPTIMIZATIONS, branchless_nonzero_materialization=False):
+                    baseline, _ = run(source, value, inputs=(value,))
+                optimized, machine = run(source, value, inputs=(value,))
+                self.assertEqual(machine.outputs, [int(value != 0)])
+                self.assertLess(len(optimized.image.binary), len(baseline.image.binary))
+
+    def test_unsigned_stride_loop_rotation_preserves_empty_and_nonempty_loops(self):
+        source = """
+            unsigned data[64];
+            int main(void) {
+                unsigned n = input() & 63u;
+                for (unsigned i = 0; i < n; ++i)
+                    data[i] = input();
+                return data[input() & 63u];
+            }
+        """
+        for inputs, expected in (((0, 0), 0), ((1, 91, 0), 91), ((4, 17, 91, 6, 8, 1), 91)):
+            with self.subTest(inputs=inputs):
+                with patch.dict(OPTIMIZATIONS, unsigned_stride_loop_rotation=False):
+                    baseline, before = run(source, expected, inputs=inputs)
+                optimized, after = run(source, expected, inputs=inputs)
+                self.assertLessEqual(len(optimized.image.binary), len(baseline.image.binary))
+                if inputs[0] == 4:
+                    self.assertLess(after.steps, before.steps)
+
+    def test_shift_countdown_rotation_preserves_zero_trip(self):
+        path = ROOT / "examples" / "common_subexpression.c"
+        source = path.read_text()
+        with patch.dict(OPTIMIZATIONS, shift_countdown_loop_rotation=False):
+            baseline = _compile_source(source, str(path), Target())
+        rotated = _compile_source(source, str(path), Target())
+
+        def execute(result, value):
+            machine = Machine(result.image.binary, inputs=(value,))
+            value = machine.run(result.image.symbols["_halt"])
+            return value, machine.steps
+
+        for value in (0, 1, 123456789, -1):
+            self.assertEqual(execute(rotated, value)[0], execute(baseline, value)[0])
+        self.assertLess(execute(rotated, 123456789)[1], execute(baseline, 123456789)[1])
+
     def test_loop_pipeline_reaches_fixed_point_after_self_tail_lowering(self):
         source = (ROOT / "examples" / "insertion_sort.c").read_text()
         inputs = (15, 3, 9, 0, 14, 2, 8, 1, 13, 4, 12, 5, 11, 6, 10, 7)
-        old = OPTIMIZATIONS["loop_optimization_fixed_point"]
-        try:
-            OPTIMIZATIONS["loop_optimization_fixed_point"] = False
-            single_pass = _compile_source(source, target=Target(bss_mode="assume-zeroed"))
-            OPTIMIZATIONS["loop_optimization_fixed_point"] = True
-            fixed_point = _compile_source(source, target=Target(bss_mode="assume-zeroed"))
-        finally:
-            OPTIMIZATIONS["loop_optimization_fixed_point"] = old
+        # Isolate the IR improvement from a late address fold that can
+        # independently remove the same work in the single-pass build.
+        with patch.dict(OPTIMIZATIONS, folded_frame_addresses=False):
+            with patch.dict(OPTIMIZATIONS, loop_optimization_fixed_point=False):
+                single_pass = _compile_source(source, target=Target(bss_mode="assume-zeroed"))
+            with patch.dict(OPTIMIZATIONS, loop_optimization_fixed_point=True):
+                fixed_point = _compile_source(source, target=Target(bss_mode="assume-zeroed"))
 
         def execute(result):
             machine = Machine(result.image.binary, inputs=inputs)
@@ -1799,7 +1879,7 @@ class EncodingTests(unittest.TestCase):
     def test_readonly_parameters_stay_in_input_registers(self):
         result = compile_source(
             "int add(int a,int b){return a+b;} int (*keep)(int,int)=add; "
-            "int main(void){return input()?keep(20,22):add(20,22);}"
+            "int main(void){int b=22+input();return input()?keep(20,b):add(20,b);}"
         )
         address = result.image.symbols["add"]
         self.assertIn("direct_call", result.ir.dump())

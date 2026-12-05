@@ -30,6 +30,7 @@ class Fixup:
     scratch: int = 0
     source: int = 0
     literal: int = 0
+    literal_symbol: str | None = None
 
 
 class Assembler:
@@ -96,10 +97,11 @@ class Assembler:
         if self.target.pic:
             self.emit(isa.alu("add", register, ABI.pic_base_register, register))
 
-    def load_constant(self, register, value, label):
+    def load_constant(self, register, value, label, *, literal_symbol=None):
         placeholder = isa.constant(register, value)
         self.fixups.append(Fixup(
-            len(self.code), "constant_load", label, register, len(placeholder), literal=value,
+            len(self.code), "constant_load", label, register, len(placeholder),
+            literal=value, literal_symbol=literal_symbol,
         ))
         self.emit(placeholder)
 
@@ -383,10 +385,13 @@ class Assembler:
                     else isa.constant(fixup.register, target)
                 )
             elif fixup.kind == "constant_load":
-                encoded = (
-                    isa.load(4, fixup.register, target, immediate=True)
-                    if immediate else isa.constant(fixup.register, fixup.literal)
-                )
+                if immediate:
+                    encoded = isa.load(4, fixup.register, target, immediate=True)
+                else:
+                    value = fixup.literal
+                    if fixup.literal_symbol is not None:
+                        value = load_address + labels[fixup.literal_symbol]
+                    encoded = isa.constant(fixup.register, value)
             elif fixup.kind == "add_symbol":
                 if immediate:
                     encoded = isa.alu("add", fixup.register, fixup.source, target, True)

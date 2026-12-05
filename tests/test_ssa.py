@@ -45,7 +45,11 @@ from symphony.middle.ssa import (
 )
 from symphony.middle.ssa.optimizations import OPTIMIZATIONS
 from symphony.middle.ssa.destruct import _sequentialize
-from symphony.middle.ssa.allocate import copy_coalescing_groups, interference_graph
+from symphony.middle.ssa.allocate import (
+    copy_coalescing_groups,
+    interference_graph,
+    register_clobber_conflicts,
+)
 from symphony.middle.ssa.verify import SSAVerificationError
 from symphony.emulator import Machine, native_available, native_run
 from symphony.targets.symphony import generate, Target
@@ -589,6 +593,24 @@ class OptimizationTests(unittest.TestCase):
         self.assertIn(0, across)
         self.assertIn(1, across)
         self.assertIn(1, graph[0])
+
+    def test_call_result_only_conflicts_with_later_call_clobbers(self):
+        first = Instruction("direct_call", 0, (), INT, "first")
+        second = Instruction("direct_call", 1, (), INT, "second")
+        function = FunctionIR("two_calls", [], [], [BasicBlock("entry", [
+            first,
+            second,
+            Instruction("binary", 2, (0, 1), INT, "+"),
+            Instruction("return", args=(2,), type=INT),
+        ])], 3)
+        live_through = {}
+        _, across = interference_graph(function, live_through=live_through)
+        self.assertEqual(across, {0})
+        conflicts = register_clobber_conflicts(live_through, {
+            id(first): {1},
+            id(second): {2},
+        })
+        self.assertEqual(conflicts, {0: {2}})
 
     def test_allocator_does_not_treat_cfg_edge_as_call_clobber(self):
         function = FunctionIR("edge", [], [], [

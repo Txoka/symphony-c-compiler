@@ -13,7 +13,10 @@ already-top-bit-set divisor). Division by zero is C undefined behavior;
 these helpers deterministically return 0.
 """
 
-SOURCE = r"""
+from ..middle.ssa.optimizations import enabled
+
+
+_SOURCE = r"""
 unsigned int __dyn_checked_mul(unsigned int a, unsigned int b) {
     if (a && b > 0xffffffffu / a) return 0;
     return a * b;
@@ -203,7 +206,7 @@ unsigned int __dyn_udivmod(unsigned int a, unsigned int b, int remainder) {
        plus explicit >=2**31 divisor cases before porting. */
     unsigned int bit=1, q=0;
     if (!b) return 0;
-    while (b < a && bit && !(b & 0x80000000u)) { b <<= 1; bit <<= 1; }
+    while (b < a && __DYN_DIVISOR_BIT_CHECK__ !(b & 0x80000000u)) { b <<= 1; bit <<= 1; }
     while (bit) {
         if (a >= b) { a -= b; q |= bit; }
         bit >>= 1; b >>= 1;
@@ -213,7 +216,7 @@ unsigned int __dyn_udivmod(unsigned int a, unsigned int b, int remainder) {
 unsigned int __dyn_udivmod_pair(unsigned int a, unsigned int b, unsigned int *remainder) {
     unsigned int bit=1, q=0;
     if (!b) { *remainder=0; return 0; }
-    while (b < a && bit && !(b & 0x80000000u)) { b <<= 1; bit <<= 1; }
+    while (b < a && __DYN_DIVISOR_BIT_CHECK__ !(b & 0x80000000u)) { b <<= 1; bit <<= 1; }
     while (bit) {
         if (a >= b) { a -= b; q |= bit; }
         bit >>= 1; b >>= 1;
@@ -240,3 +243,14 @@ int __dyn_smod(int a, int b) {
     return (int)r;
 }
 """
+
+
+# With a nonzero initial divisor and a sign-bit guard before each shift,
+# the divisor must stop shifting after at most 31 iterations. The parallel
+# bit cursor starts at 1, so it cannot wrap before that stopping point.
+def helper_source():
+    guard = "" if enabled("unsigned_divisor_shift_guard") else "bit &&"
+    return _SOURCE.replace("__DYN_DIVISOR_BIT_CHECK__", guard)
+
+
+SOURCE = helper_source()

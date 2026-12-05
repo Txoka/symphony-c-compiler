@@ -38,6 +38,14 @@ from .middle.ssa import (
     fold_immutable_global_loads,
     remove_unused_stack_initialization,
 )
+from .middle.ssa.fuse_branches import fuse_sign_bit_branches
+from .middle.ssa.induction import merge_equal_inductions
+from .middle.ssa.algebra import simplify_narrow_store_operands
+from .middle.ssa.loop_memory import (
+    fold_private_aggregate_fields, forward_available_loads, promote_single_store_locals,
+)
+from .middle.ssa.loop_fill import recognize_local_zero_fills
+from .middle.ssa.value_numbering import share_affine_address_bases
 from .targets.symphony import generate, Target
 from .targets.symphony.assembler import ConditionalBranchRangeError
 from .targets.symphony.legalize import legalize_runtime_arithmetic
@@ -339,6 +347,72 @@ class Compiler:
             verify(function)
             simplify_control_flow(function)
             verify(function)
+        if optimization_enabled("post_inline_constant_call_evaluation"):
+            while evaluate_constant_calls(
+                ir,
+                instruction_limit=optimization_enabled(
+                    "bounded_constant_call_instruction_limit"
+                ),
+            ):
+                for function in ir.functions:
+                    sparse_conditional_constant_propagation(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
+        if optimization_enabled("cross_block_load_forwarding"):
+            for function in ir.functions:
+                if forward_available_loads(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("narrow_store_truncation"):
+            for function in ir.functions:
+                if simplify_narrow_store_operands(function):
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("post_inline_private_slot_promotion"):
+            for function in ir.functions:
+                if promote_single_store_locals(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("private_aggregate_field_folding"):
+            for function in ir.functions:
+                across_edges = optimization_enabled("private_aggregate_cfg_folding")
+                while fold_private_aggregate_fields(function, across_edges=across_edges):
+                    sparse_conditional_constant_propagation(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
+                    if not across_edges:
+                        break
+        if optimization_enabled("local_zero_fill_idioms"):
+            for function in ir.functions:
+                if recognize_local_zero_fills(function):
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
+        if optimization_enabled("equivalent_induction_merging"):
+            for function in ir.functions:
+                if merge_equal_inductions(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
+        if optimization_enabled("shared_scaled_address_recurrences"):
+            for function in ir.functions:
+                if reduce_scaled_induction_strength(function):
+                    convert_pointer_limit_loops(function)
+                    sparse_conditional_constant_propagation(function)
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    simplify_control_flow(function)
+                    verify(function)
+        if optimization_enabled("affine_address_base_sharing"):
+            for function in ir.functions:
+                if share_affine_address_bases(function):
+                    propagate_global_copies(function)
+                    remove_dead_values(function)
+                    verify(function)
         remove_unreachable_symbols(ir)
 
         candidate = deepcopy(ir)
@@ -398,6 +472,8 @@ def _select_unrolled_image(baseline, candidate, target):
 def _finalize_module(module, target):
     remove_unused_stack_initialization(module)
     for function in module.functions:
+        if optimization_enabled("sign_bit_branch_fusion"):
+            fuse_sign_bit_branches(function)
         remove_dead_values(function)
         verify(function)
         simplify_control_flow(function)

@@ -12,9 +12,9 @@ from ...runtime import (
     PROTOTYPES,
     LIBRARY_PROTOTYPES,
     SCREEN_SOURCE,
-    SOURCE,
     TEXT_SCREEN_NAMES,
 )
+from ...runtime.helpers import helper_source
 from .frontend import typecheck
 from .parser import parse, strip_comments
 from .preprocessor import Preprocessor
@@ -160,7 +160,7 @@ class CFrontend:
             "typedef _Bool bool;\n"
             + PROTOTYPES
             + LIBRARY_PROTOTYPES
-            + SOURCE
+            + helper_source()
             + SCREEN_SOURCE
         )
         runtime_tree = parse(runtime_source, "<symphony-runtime>")
