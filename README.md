@@ -253,7 +253,9 @@ Use `--opt reuse_link_layout=false` to disable this cache.
 Use `--opt memory_variant_shadow=true` to print JSON diagnostics for the
 alias-aware memory trial on standard error. These report estimated byte and
 hot-path costs, estimator and linked-variant times in nanoseconds, and the
-exact linked-size winner. The estimate has no effect on the generated image.
+exact linked-size winner. The estimate tracks distinct live ranges, ABI
+register classes, and spill and frame cost. The diagnostics have no effect
+on the generated image.
 
 For small helpers that call other functions, the inliner groups call sites by
 estimated frequency. It also considers integrating all calls when doing so can
