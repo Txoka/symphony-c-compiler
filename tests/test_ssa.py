@@ -90,6 +90,10 @@ class RoundTripTests(unittest.TestCase):
         self.assertEqual(monotone_trip_count(5, 1, "<", 3, UINT), (5, 0, 5))
         self.assertIsNone(monotone_trip_count(0xfffffffe, 2, "<", 0xffffffff, UINT))
         self.assertIsNone(monotone_trip_count(1, -2, ">=", 0, UINT))
+        self.assertEqual(monotone_trip_count(0, 4, "!=", 8_192, UINT), (0, 2048, 8_192))
+        self.assertEqual(monotone_trip_count(8_192, -4, "!=", 0, UINT), (8_192, 2048, 0))
+        self.assertIsNone(monotone_trip_count(0, 3, "!=", 8_192, UINT))
+        self.assertIsNone(monotone_trip_count(8_192, 4, "!=", 0, UINT))
 
     def test_memory_effects_are_projected_through_recursive_direct_calls(self):
         leaf = FunctionIR("leaf", [], [], [BasicBlock("entry", [

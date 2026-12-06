@@ -53,14 +53,16 @@ from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.reductions import fold_affine_reductions
 from .middle.ssa.private_endian import normalize_private_endian_buffers
-from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
+from .middle.ssa.unroll import partially_unroll, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import carry_constant_products, plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import DIRECT, UNKNOWN, MemoryLocations, summarize_effects
 from .middle.analysis.frequency import ExecutionFrequency, call_depth_counts
-from .middle.analysis.growth import disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment
+from .middle.analysis.growth import (
+    disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment, shortlist_affine_factors,
+)
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
@@ -116,8 +118,7 @@ def _copy_module_ir(module):
 
 
 def _function_stage_state(function):
-    # The stages below only mutate blocks, their instructions and value
-    # numbers. Instruction operands, types and symbol metadata are read-only.
+    # Instruction operands, types and existing symbol descriptors are read-only.
     return function.values, tuple(
         (block.label, tuple(block.successors), tuple(block.predecessors),
          tuple((item.op, item.dst, item.args, item.type, item.extra)
@@ -126,9 +127,9 @@ def _function_stage_state(function):
     )
 
 
-def _run_function_stage(stage, function):
+def _run_function_stage(stage, function, *, reuse=True):
     """Reuse function-local work. Module-dependent passes run outside this cache."""
-    cache = _function_stage_cache.get()
+    cache = _function_stage_cache.get() if reuse else None
     if cache is None:
         return stage(function)
     key = stage, function.name
@@ -141,6 +142,10 @@ def _run_function_stage(stage, function):
                 _restore_function_state(function, output)
             return result
     result = stage(function)
+    # Block checkpoints cannot reproduce a new stack slot (e.g. divmod).
+    # Re-run the stage for that input instead of caching incomplete state.
+    if symbols != (tuple(function.params), tuple(function.locals)):
+        return result
     if len(entries) < 4 and (entries or len(cache) < 4096):
         after = _function_stage_state(function)
         cache.setdefault(key, []).append((symbols, before, None if after == before else after, result))
@@ -432,7 +437,9 @@ class Compiler:
             plans = _early_loop_plans(ir)
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
-        best, inline_trial, specialization = self._lower(frontend, _copy_module_ir(ir) if plans else ir)
+        best, inline_trial, specialization = self._lower(
+            frontend, _copy_module_ir(ir) if plans else ir, reuse_early=bool(plans)
+        )
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         return self._schedule_growth(frontend, ir, plans, best, inline_trial, specialization,
@@ -446,6 +453,8 @@ class Compiler:
             return None
         offers = specialization[1] if specialization else ()
         if bool(plans) == bool(offers) or len(plans or offers) < 2:
+            return None
+        if len({p.loop_key for p in plans}) != len(plans):
             return None
         if offers and not disjoint_inline_choices(name for name, _ in offers):
             return None
@@ -555,11 +564,19 @@ class Compiler:
         # image. Rebuild the surviving alternative after a choice changes the IR.
         policy = optimization_enabled("growth_order")
         bounded = optimization_enabled("bounded_growth_search")
+        affine_groups = []
         if policy == "benefit-per-byte" and bounded:
-            portfolio = self._try_growth_portfolio(frontend, ir, plans, best, repeated,
-                                                  specialization, baseline, limit)
-            if portfolio is not None:
-                return portfolio
+            if (optimization_enabled("affine_factor_pricing") and optimization_enabled("growth_batch_trials")
+                    and optimization_enabled("growth_group_tradeoff") and any(p.factor > 2 for p in plans)):
+                affine_groups = shortlist_affine_factors(plans, best, limit)
+                large = {p.loop_key for p in plans if p.factor > 2}
+                plans = [p for p in plans if p.loop_key not in large]
+            if not affine_groups:
+                portfolio = self._try_growth_portfolio(frontend, ir, plans, best, repeated,
+                                                       specialization, baseline, limit)
+                if portfolio is not None:
+                    return portfolio
+        groups = affine_groups + [(p,) for p in plans]
         selected_loops = []
         selected_helpers = []
         post_inline_loops = []
@@ -586,18 +603,34 @@ class Compiler:
             inline_single_call_functions(trial)
             return self._lower_after_inlining(frontend, trial)
 
+        # Inlining can win the first round, then compete with the same early
+        # loop plan again. Its pre-inlining snapshot depends only on the
+        # ordered loop transforms from ir. emit_helpers always copies it.
+        last_loop_plan = last_specialization = None
+
         def loop_choices():
-            for index in range(loop_start, len(plans)):
-                plan = plans[index]
-                if plan in selected_loops:
+            nonlocal last_loop_plan, last_specialization
+            priced = set()
+            for index in range(loop_start, len(groups)):
+                group = groups[index]
+                if any(p.loop_key in priced for p in group):
                     continue
-                trial = _copy_module_ir(ir)
-                if not _apply_loop_plans(trial, [*selected_loops, plan]):
+                if any(p.loop_key == chosen.loop_key for p in group for chosen in selected_loops):
                     continue
+                early = (*selected_loops, *group)
                 try:
-                    if not can_lower():
-                        return
-                    candidate, alternative, offers = self._lower(frontend, trial)
+                    if selected_helpers and early == last_loop_plan:
+                        if not can_lower():
+                            return
+                        offers = last_specialization
+                    else:
+                        trial = _copy_module_ir(ir)
+                        if not _apply_loop_plans(trial, early):
+                            continue
+                        if not can_lower():
+                            return
+                        candidate, alternative, offers = self._lower(frontend, trial, reuse_early=True)
+                        last_loop_plan, last_specialization = early, offers
                     if selected_helpers:
                         if not offers or not set(selected_helpers) <= {n for n, _ in offers[1]}:
                             continue
@@ -611,12 +644,15 @@ class Compiler:
                         candidate = alternative[0]
                 except (ConditionalBranchRangeError, ImageCapacityError):
                     continue
-                if _fits_growth_budget(best, candidate, baseline, limit, plan.benefit):
-                    yield _GrowthChoice(candidate, plan.benefit, index, plan=plan,
+                gain = sum(p.benefit for p in group)
+                if _fits_growth_budget(best, candidate, baseline, limit, gain):
+                    if index < len(affine_groups):
+                        priced.update(p.loop_key for p in group)
+                    yield _GrowthChoice(candidate, gain, index, plan=group[0],
                                         repeated=alternative, specialization=offers)
 
             for plan in exposed_plans:
-                if plan in post_inline_loops:
+                if any(plan.loop_key == chosen.loop_key for chosen in post_inline_loops):
                     continue
                 try:
                     if not can_lower():
@@ -707,7 +743,7 @@ class Compiler:
                 return best
             best = choice.candidate
             if choice.plan is not None:
-                selected_loops.append(choice.plan)
+                selected_loops.extend(groups[choice.index])
                 loop_start = 0 if competing else choice.index + 1
                 repeated, specialization = choice.repeated, choice.specialization
                 inline_start = 0
@@ -724,49 +760,9 @@ class Compiler:
                 if choice.post_plan:
                     post_inline_loops.append(choice.post_plan)
 
-    def _lower(self, frontend, ir):
+    def _lower(self, frontend, ir, *, reuse_early=False):
         for function in ir.functions:
-            if optimization_enabled("constant_stride_recurrences"):
-                carry_constant_products(function)
-            reduce_strength(function)
-            verify(function)
-            hoist_loop_invariants(
-                function, pressure_budget=_licm_pressure_budget()
-            )
-            verify(function)
-            reduce_induction_strength(function)
-            verify(function)
-            reduce_scaled_induction_strength(function)
-            verify(function)
-            convert_pointer_limit_loops(function)
-            verify(function)
-            eliminate_redundant_loop_memory(function)
-            verify(function)
-            eliminate_redundant_straight_line_memory(function)
-            verify(function)
-            fuse_comparison_zero_tests(function)
-            verify(function)
-            pair_unsigned_divmod(function)
-            verify(function)
-            fuse_comparison_branches(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
-            lower_self_reductions_to_loops(function)
-            verify(function)
-            propagate_global_copies(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
-        # Expose read-only arguments as scalar SSA inputs so the evaluator can
-        # handle ordinary pure loops as well as canonicalized recurrences.
-        for function in ir.functions:
-            promote_readonly_parameters(function)
-            verify(function)
+            _run_function_stage(_prepare_scalar_function, function, reuse=reuse_early)
         # Make immutable pointer initializers visible before region evaluation,
         # allowing constant loops over closed-world global arrays to collapse.
         fold_immutable_global_loads(ir)
@@ -808,17 +804,17 @@ class Compiler:
                     changed = True
             if changed:
                 reduced = candidate
-        original = self._lower_scalar_tail(frontend, ir)
+        original = self._lower_scalar_tail(frontend, ir, reuse_early=reuse_early)
         if reduced is not None:
             try:
-                trial = self._lower_scalar_tail(frontend, reduced)
+                trial = self._lower_scalar_tail(frontend, reduced, reuse_early=reuse_early)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 return original
             if len(trial[0].image.binary) <= len(original[0].image.binary):
                 return trial
         return original
 
-    def _lower_scalar_tail(self, frontend, ir):
+    def _lower_scalar_tail(self, frontend, ir, *, reuse_early=False):
         # Make surviving runtime arithmetic ordinary call edges after scalar
         # folding but before call-graph optimization, so wrapper helpers can
         # participate in inlining and reachability.
@@ -827,20 +823,7 @@ class Compiler:
         # a self call is a backedge it no longer disqualifies an otherwise
         # single-caller function from being inlined into that caller.
         for function in ir.functions:
-            promote_readonly_parameters(function)
-            verify(function)
-            eliminate_tail_calls(function, self_only=True)
-            verify(function)
-            lower_self_tail_calls_to_loops(function)
-            verify(function)
-            _optimize_loops_to_fixed_point(function)
-            verify(function)
-            propagate_global_copies(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
+            _run_function_stage(_prepare_call_graph_function, function, reuse=reuse_early)
         # Candidate selection must see the live call graph.  In particular,
         # arithmetic forwarding wrappers can have dead runtime-only callers;
         # counting those stale edges would incorrectly prevent their sole
@@ -1050,6 +1033,64 @@ def compile_sources(sources, target=None, include_dirs=(), defines=(), *, optimi
     return Compiler(frontend, target, optimizations=optimizations).compile_project(sources)
 
 
+def _prepare_scalar_function(function):
+    if optimization_enabled("constant_stride_recurrences"):
+        carry_constant_products(function)
+    reduce_strength(function)
+    verify(function)
+    hoist_loop_invariants(
+        function, pressure_budget=_licm_pressure_budget()
+    )
+    verify(function)
+    reduce_induction_strength(function)
+    verify(function)
+    reduce_scaled_induction_strength(function)
+    verify(function)
+    convert_pointer_limit_loops(function)
+    verify(function)
+    eliminate_redundant_loop_memory(function)
+    verify(function)
+    eliminate_redundant_straight_line_memory(function)
+    verify(function)
+    fuse_comparison_zero_tests(function)
+    verify(function)
+    pair_unsigned_divmod(function)
+    verify(function)
+    fuse_comparison_branches(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+    lower_self_reductions_to_loops(function)
+    verify(function)
+    propagate_global_copies(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+    promote_readonly_parameters(function)
+    verify(function)
+
+
+def _prepare_call_graph_function(function):
+    promote_readonly_parameters(function)
+    verify(function)
+    eliminate_tail_calls(function, self_only=True)
+    verify(function)
+    lower_self_tail_calls_to_loops(function)
+    verify(function)
+    _optimize_loops_to_fixed_point(function)
+    verify(function)
+    propagate_global_copies(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+
+
 def _prepare_post_inline_function(function):
     verify(function)
     identify_direct_calls(function)
@@ -1185,10 +1226,17 @@ class _LoopPlan:
     partial: bool
     extra_ir: int
     entries: float = field(default=1, compare=False)
+    factor: int = 2
+
+    @property
+    def loop_key(self):
+        return self.function, self.header
 
     @property
     def benefit(self):
-        return self.entries * (self.trips if self.partial else 3 * self.trips)
+        # Peeled iterations have no loop test. Each complete group keeps one.
+        saved = 2 * (self.trips - self.trips // self.factor) if self.partial else 3 * self.trips
+        return self.entries * saved
 
 
 @dataclass
@@ -1221,14 +1269,19 @@ def _choose_growth(choices, current, remaining):
             densest = choice
         if largest is None or (choice.benefit, priority) > (largest.benefit, largest.priority(current)):
             largest = choice
+        loop = choice.plan or choice.post_plan
         costs.append((priority, len(choice.candidate.image.binary) - len(current.image.binary),
-                      choice.benefit))
+                      choice.benefit, loop.loop_key if loop and optimization_enabled("affine_partial_unrolling")
+                      else None))
     if remaining is not None and largest is not densest:
         benefit = 0
-        for _, growth, saving in sorted(costs, reverse=True):
-            if growth <= remaining:
+        packed_loops = set()
+        for _, growth, saving, loop in sorted(costs, key=lambda cost: cost[:3], reverse=True):
+            if growth <= remaining and loop not in packed_loops:
                 remaining -= growth
                 benefit += saving
+                if loop is not None:
+                    packed_loops.add(loop)
         if largest.benefit > benefit:
             return largest
     return densest
@@ -1242,7 +1295,7 @@ def _apply_loop_plans(module, plans):
         function = functions.get(plan.function)
         if function is None:
             return False
-        trips = (partially_unroll_two(function, plan.header) if plan.partial
+        trips = (partially_unroll(function, plan.header, plan.factor) if plan.partial
                  else unroll_one_loop(function, header=plan.header))
         if trips != plan.trips:
             return False
@@ -1301,7 +1354,7 @@ def _early_loop_plans(module, headers=None):
             if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
                 trips = unroll_one_loop(trial, header=loop.header)
             if trips is None and optimization_enabled("partial_trip_unrolling"):
-                trips = partially_unroll_two(trial, loop.header)
+                trips = partially_unroll(trial, loop.header)
                 partial = True
             if trips is None or trips < 2:
                 continue
@@ -1309,7 +1362,16 @@ def _early_loop_plans(module, headers=None):
             # A paired iteration skips a comparison and a branch. Full
             # expansion can remove the induction update as well.
             extra = max(1, len(trial.instructions) - len(function.instructions))
-            plans.append(_LoopPlan(function.name, loop.header, trips, partial, extra))
+            plan = _LoopPlan(function.name, loop.header, trips, partial, extra)
+            plans.append(plan)
+            if partial and trips > 64 and optimization_enabled("affine_partial_unrolling"):
+                # Include peeled iterations in the cheap size estimate.
+                # The scheduler still checks the exact linked size.
+                pair_copies = 1 + trips % 2
+                for factor in (4, 8):
+                    copies = factor - 1 + trips % factor
+                    estimate = (extra * copies + pair_copies - 1) // pair_copies
+                    plans.append(replace(plan, factor=factor, extra_ir=estimate))
     model = optimization_enabled("growth_frequency_model")
     depth_weight = optimization_enabled("loop_depth_weight")
     if plans and model == "cfg":
@@ -1318,7 +1380,8 @@ def _early_loop_plans(module, headers=None):
     elif plans and model == "call-depth":
         counts = call_depth_counts(module, depth_weight)
         plans = [replace(p, entries=counts[p.function]) for p in plans]
-    return sorted(plans, key=lambda p: (-p.benefit / p.extra_ir, p.function, p.header))
+    pair_prices = {p.loop_key: p.benefit / p.extra_ir for p in plans if p.factor == 2}
+    return sorted(plans, key=lambda p: (-pair_prices[p.loop_key], *p.loop_key, -p.factor))
 
 
 def _cleanup_specialized_module(module, *, unrolled=False):

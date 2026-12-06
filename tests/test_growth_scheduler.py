@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +16,92 @@ def compilation(size):
 
 
 class GrowthSchedulerTests(unittest.TestCase):
+    def test_large_affine_loops_use_the_linked_budget(self):
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        for loop, expected in (
+            ("for (unsigned i = 0; i < 2048; ++i) result[i] = i * 3;", range(0, 6144, 3)),
+            ("for (unsigned *p = result + 2048; p != result;) { --p; *p = 7; }", [7] * 2048),
+        ):
+            with self.subTest(loop=loop):
+                source = f"unsigned result[2048]; int main(void) {{ {loop} return 0; }}"
+                observations = []
+                for budget in (0, 100, -1):
+                    image = compile_source(source, target=target, optimizations={
+                        "max_growth_bytes": budget, "max_growth_percent": -1,
+                        "affine_partial_unrolling": True,
+                    }).image
+                    machine = Machine(image.binary)
+                    self.assertEqual(machine.run(image.symbols["_halt"]), 0)
+                    address = image.symbols["result"]
+                    output = bytes(machine.memory[address:address + 8192])
+                    self.assertEqual(output, b"".join(word.to_bytes(4, "big") for word in expected))
+                    observations.append((len(image.binary), machine.steps))
+
+                baseline, bounded, unlimited = observations
+                self.assertLessEqual(bounded[0], baseline[0] + 100)
+                self.assertLessEqual(unlimited[1], bounded[1])
+                self.assertLess(bounded[1], baseline[1])
+
+    def test_inlining_reuses_the_loop_only_snapshot(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "unbounded" / "pong.c"
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        with patch.object(Compiler, "_lower", autospec=True, side_effect=Compiler._lower) as lower:
+            compile_source(path.read_text(), filename=str(path), target=target)
+        # One baseline and one loop-only trial. The combined candidate is
+        # linked from the loop-only specialization after the helper wins.
+        self.assertEqual(lower.call_count, 2)
+
+    def test_affine_pricing_preserves_lowered_zero_fill(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "primes.c"
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        def compile_with(**options):
+            return compile_source(path.read_text(), filename=str(path), target=target,
+                                  optimizations=options).image.binary
+
+        rolled = compile_with(affine_partial_unrolling=False)
+        self.assertEqual(compile_with(affine_partial_unrolling=True), rolled)
+        self.assertNotEqual(compile_with(affine_partial_unrolling=True, affine_factor_pricing=False), rolled)
+
+    def test_partial_unroll_peels_remainder_and_preserves_carried_values(self):
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        for count in (2050, 2053):
+            with self.subTest(count=count):
+                source = f"""
+                    unsigned result[{count}];
+                    int main(void) {{
+                        unsigned sum = 3;
+                        for (unsigned i = 0; i < {count}; ++i) {{
+                            if (i & 1) sum += i;
+                            else sum += 2;
+                            result[i] = sum;
+                        }}
+                        return sum;
+                    }}
+                """
+                expected = bytearray()
+                value = 3
+                for index in range(count):
+                    value += index if index & 1 else 2
+                    expected.extend(value.to_bytes(4, "big"))
+
+                baseline_size = None
+                baseline_steps = None
+                for budget in (0, 100, -1):
+                    image = compile_source(source, target=target, optimizations={
+                        "affine_partial_unrolling": True, "max_growth_bytes": budget,
+                        "max_growth_percent": -1,
+                    }).image
+                    machine = Machine(image.binary)
+                    self.assertEqual(machine.run(image.symbols["_halt"]), value)
+                    address = image.symbols["result"]
+                    self.assertEqual(machine.memory[address:address + len(expected)], expected)
+                    if budget == 0:
+                        baseline_size, baseline_steps = len(image.binary), machine.steps
+                    elif budget > 0:
+                        self.assertLessEqual(len(image.binary), baseline_size + budget)
+                    else:
+                        self.assertLess(machine.steps, baseline_steps)
+
     def test_growth_search_with_only_inlining_offers(self):
         for bounded in (True, False):
             with self.subTest(bounded=bounded):
