@@ -42,6 +42,15 @@ class GrowthSchedulerTests(unittest.TestCase):
                 self.assertLessEqual(unlimited[1], bounded[1])
                 self.assertLess(bounded[1], baseline[1])
 
+    def test_inlining_reuses_the_loop_only_snapshot(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "unbounded" / "pong.c"
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        with patch.object(Compiler, "_lower", autospec=True, side_effect=Compiler._lower) as lower:
+            compile_source(path.read_text(), filename=str(path), target=target)
+        # One baseline and one loop-only trial. The combined candidate is
+        # linked from the loop-only specialization after the helper wins.
+        self.assertEqual(lower.call_count, 2)
+
     def test_affine_pricing_preserves_lowered_zero_fill(self):
         path = Path(__file__).resolve().parents[1] / "examples" / "primes.c"
         target = Target(isa="comphony-ext", bss_mode="assume-zeroed")

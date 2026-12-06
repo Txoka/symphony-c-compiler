@@ -29,6 +29,19 @@ class FinalIRCheckpointTests(unittest.TestCase):
                 self.assertEqual(candidate.functions[0].values, 1)
             self.assertEqual(forward.call_count, 2)
 
+    def test_block_checkpoint_does_not_drop_new_locals(self):
+        def allocate_slot(function):
+            function.locals.append("slot")
+            function.blocks[0].instructions.append(Instruction("local_addr", dst=0, extra="slot"))
+            function.values += 1
+
+        with compiler._reuse_function_stages():
+            for _ in range(2):
+                function = FunctionIR("f", [], [], [BasicBlock("entry", [])])
+                compiler._run_function_stage(allocate_slot, function)
+                self.assertEqual(function.locals, ["slot"])
+                self.assertEqual(function.blocks[0].instructions[0].extra, "slot")
+
     def test_fork_reuses_plan_without_mutating_the_input(self):
         def module():
             return ModuleIR([], [FunctionIR("f", [], [], [BasicBlock("entry", [

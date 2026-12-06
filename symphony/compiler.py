@@ -118,8 +118,7 @@ def _copy_module_ir(module):
 
 
 def _function_stage_state(function):
-    # The stages below only mutate blocks, their instructions and value
-    # numbers. Instruction operands, types and symbol metadata are read-only.
+    # Instruction operands, types and existing symbol descriptors are read-only.
     return function.values, tuple(
         (block.label, tuple(block.successors), tuple(block.predecessors),
          tuple((item.op, item.dst, item.args, item.type, item.extra)
@@ -128,9 +127,9 @@ def _function_stage_state(function):
     )
 
 
-def _run_function_stage(stage, function):
+def _run_function_stage(stage, function, *, reuse=True):
     """Reuse function-local work. Module-dependent passes run outside this cache."""
-    cache = _function_stage_cache.get()
+    cache = _function_stage_cache.get() if reuse else None
     if cache is None:
         return stage(function)
     key = stage, function.name
@@ -143,6 +142,10 @@ def _run_function_stage(stage, function):
                 _restore_function_state(function, output)
             return result
     result = stage(function)
+    # Block checkpoints cannot reproduce a new stack slot (e.g. divmod).
+    # Re-run the stage for that input instead of caching incomplete state.
+    if symbols != (tuple(function.params), tuple(function.locals)):
+        return result
     if len(entries) < 4 and (entries or len(cache) < 4096):
         after = _function_stage_state(function)
         cache.setdefault(key, []).append((symbols, before, None if after == before else after, result))
@@ -434,7 +437,9 @@ class Compiler:
             plans = _early_loop_plans(ir)
         # The immutable reference is the normal pipeline, including its late
         # no-growth unroller. Never compound percentage allowances between trials.
-        best, inline_trial, specialization = self._lower(frontend, _copy_module_ir(ir) if plans else ir)
+        best, inline_trial, specialization = self._lower(
+            frontend, _copy_module_ir(ir) if plans else ir, reuse_early=bool(plans)
+        )
         baseline_size = len(best.image.binary)
         growth_limit = _growth_limit(baseline_size)
         return self._schedule_growth(frontend, ir, plans, best, inline_trial, specialization,
@@ -598,7 +603,13 @@ class Compiler:
             inline_single_call_functions(trial)
             return self._lower_after_inlining(frontend, trial)
 
+        # Inlining can win the first round, then compete with the same early
+        # loop plan again. Its pre-inlining snapshot depends only on the
+        # ordered loop transforms from ir. emit_helpers always copies it.
+        last_loop_plan = last_specialization = None
+
         def loop_choices():
+            nonlocal last_loop_plan, last_specialization
             priced = set()
             for index in range(loop_start, len(groups)):
                 group = groups[index]
@@ -606,13 +617,20 @@ class Compiler:
                     continue
                 if any(p.loop_key == chosen.loop_key for p in group for chosen in selected_loops):
                     continue
-                trial = _copy_module_ir(ir)
-                if not _apply_loop_plans(trial, [*selected_loops, *group]):
-                    continue
+                early = (*selected_loops, *group)
                 try:
-                    if not can_lower():
-                        return
-                    candidate, alternative, offers = self._lower(frontend, trial)
+                    if selected_helpers and early == last_loop_plan:
+                        if not can_lower():
+                            return
+                        offers = last_specialization
+                    else:
+                        trial = _copy_module_ir(ir)
+                        if not _apply_loop_plans(trial, early):
+                            continue
+                        if not can_lower():
+                            return
+                        candidate, alternative, offers = self._lower(frontend, trial, reuse_early=True)
+                        last_loop_plan, last_specialization = early, offers
                     if selected_helpers:
                         if not offers or not set(selected_helpers) <= {n for n, _ in offers[1]}:
                             continue
@@ -742,49 +760,9 @@ class Compiler:
                 if choice.post_plan:
                     post_inline_loops.append(choice.post_plan)
 
-    def _lower(self, frontend, ir):
+    def _lower(self, frontend, ir, *, reuse_early=False):
         for function in ir.functions:
-            if optimization_enabled("constant_stride_recurrences"):
-                carry_constant_products(function)
-            reduce_strength(function)
-            verify(function)
-            hoist_loop_invariants(
-                function, pressure_budget=_licm_pressure_budget()
-            )
-            verify(function)
-            reduce_induction_strength(function)
-            verify(function)
-            reduce_scaled_induction_strength(function)
-            verify(function)
-            convert_pointer_limit_loops(function)
-            verify(function)
-            eliminate_redundant_loop_memory(function)
-            verify(function)
-            eliminate_redundant_straight_line_memory(function)
-            verify(function)
-            fuse_comparison_zero_tests(function)
-            verify(function)
-            pair_unsigned_divmod(function)
-            verify(function)
-            fuse_comparison_branches(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
-            lower_self_reductions_to_loops(function)
-            verify(function)
-            propagate_global_copies(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
-        # Expose read-only arguments as scalar SSA inputs so the evaluator can
-        # handle ordinary pure loops as well as canonicalized recurrences.
-        for function in ir.functions:
-            promote_readonly_parameters(function)
-            verify(function)
+            _run_function_stage(_prepare_scalar_function, function, reuse=reuse_early)
         # Make immutable pointer initializers visible before region evaluation,
         # allowing constant loops over closed-world global arrays to collapse.
         fold_immutable_global_loads(ir)
@@ -826,17 +804,17 @@ class Compiler:
                     changed = True
             if changed:
                 reduced = candidate
-        original = self._lower_scalar_tail(frontend, ir)
+        original = self._lower_scalar_tail(frontend, ir, reuse_early=reuse_early)
         if reduced is not None:
             try:
-                trial = self._lower_scalar_tail(frontend, reduced)
+                trial = self._lower_scalar_tail(frontend, reduced, reuse_early=reuse_early)
             except (ConditionalBranchRangeError, ImageCapacityError):
                 return original
             if len(trial[0].image.binary) <= len(original[0].image.binary):
                 return trial
         return original
 
-    def _lower_scalar_tail(self, frontend, ir):
+    def _lower_scalar_tail(self, frontend, ir, *, reuse_early=False):
         # Make surviving runtime arithmetic ordinary call edges after scalar
         # folding but before call-graph optimization, so wrapper helpers can
         # participate in inlining and reachability.
@@ -845,20 +823,7 @@ class Compiler:
         # a self call is a backedge it no longer disqualifies an otherwise
         # single-caller function from being inlined into that caller.
         for function in ir.functions:
-            promote_readonly_parameters(function)
-            verify(function)
-            eliminate_tail_calls(function, self_only=True)
-            verify(function)
-            lower_self_tail_calls_to_loops(function)
-            verify(function)
-            _optimize_loops_to_fixed_point(function)
-            verify(function)
-            propagate_global_copies(function)
-            verify(function)
-            remove_dead_values(function)
-            verify(function)
-            simplify_control_flow(function)
-            verify(function)
+            _run_function_stage(_prepare_call_graph_function, function, reuse=reuse_early)
         # Candidate selection must see the live call graph.  In particular,
         # arithmetic forwarding wrappers can have dead runtime-only callers;
         # counting those stale edges would incorrectly prevent their sole
@@ -1066,6 +1031,64 @@ def compile_sources(sources, target=None, include_dirs=(), defines=(), *, optimi
     """Compile ``[(filename, source), ...]`` as one linked C program."""
     frontend = CFrontend(include_dirs=include_dirs, defines=defines)
     return Compiler(frontend, target, optimizations=optimizations).compile_project(sources)
+
+
+def _prepare_scalar_function(function):
+    if optimization_enabled("constant_stride_recurrences"):
+        carry_constant_products(function)
+    reduce_strength(function)
+    verify(function)
+    hoist_loop_invariants(
+        function, pressure_budget=_licm_pressure_budget()
+    )
+    verify(function)
+    reduce_induction_strength(function)
+    verify(function)
+    reduce_scaled_induction_strength(function)
+    verify(function)
+    convert_pointer_limit_loops(function)
+    verify(function)
+    eliminate_redundant_loop_memory(function)
+    verify(function)
+    eliminate_redundant_straight_line_memory(function)
+    verify(function)
+    fuse_comparison_zero_tests(function)
+    verify(function)
+    pair_unsigned_divmod(function)
+    verify(function)
+    fuse_comparison_branches(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+    lower_self_reductions_to_loops(function)
+    verify(function)
+    propagate_global_copies(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
+    promote_readonly_parameters(function)
+    verify(function)
+
+
+def _prepare_call_graph_function(function):
+    promote_readonly_parameters(function)
+    verify(function)
+    eliminate_tail_calls(function, self_only=True)
+    verify(function)
+    lower_self_tail_calls_to_loops(function)
+    verify(function)
+    _optimize_loops_to_fixed_point(function)
+    verify(function)
+    propagate_global_copies(function)
+    verify(function)
+    remove_dead_values(function)
+    verify(function)
+    simplify_control_flow(function)
+    verify(function)
 
 
 def _prepare_post_inline_function(function):
