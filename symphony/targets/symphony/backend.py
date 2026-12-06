@@ -13,6 +13,7 @@ from .strict import EXTENDED_FORMS, decode_text, preserves_registers
 from .layout import layout_backedges
 from .regional import split_spill_ranges
 from .config import Image, ImageCapacityError, Target
+from .constant_residency import hot_literal_operands, materialize_literals
 from ...middle.analysis.cfg import build_cfg
 from ...middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from ...middle.model import CompileError, align_up
@@ -1116,7 +1117,7 @@ class Backend:
                 homes[cold], homes[index] = None, home
                 break
 
-    def prepare_frame(self, f):
+    def prepare_frame(self, f, resident_literals=()):
         """Lay out addressable objects and spill slots for live values."""
         offset = 0
         self.locals = {}
@@ -1160,7 +1161,7 @@ class Backend:
         self.rematerialized = {
             value: instruction
             for value, instruction in self.value_definitions.items()
-            if instruction.op in ("const", "global_addr", "local_addr")
+            if instruction.op in ("const", "global_addr", "local_addr") and value not in resident_literals
         }
 
         # Give each materialized live value its own slot. Reusing intervals needs
@@ -1483,7 +1484,14 @@ class Backend:
         del a.code[leaf_start:]
         del a.literal_candidates[literal_start:]
         a.known_values.clear()
-        frame = self.prepare_frame(f)
+        resident_literals = ()
+        if enabled("hot_constant_register_residency"):
+            literals, selected = hot_literal_operands(f)
+            if selected:
+                self.allocation_choices.add(f.name)
+                if self.alternate_allocations is None or f.name in self.alternate_allocations:
+                    f, resident_literals = materialize_literals(f, literals, selected)
+        frame = self.prepare_frame(f, resident_literals)
         if self.temp_offsets and enabled("regional_spill_placement"):
             f, frame, saving = split_spill_ranges(f, self.register_values, self.temp_offsets, frame)
             self.regional_saving += saving

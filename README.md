@@ -234,11 +234,17 @@ additional linked probe. Use `growth_order=unroll-first` or
 Use `--opt affine_partial_unrolling=true` to try partial unrolling on
 header-tested loops with a provable affine integer or pointer induction.
 Pointer proofs require fixed offsets from the same object. The scheduler can
-try factors of two, four, and eight. When the exact count leaves a remainder,
+try factors of two, four, and eight for long loops. When the exact count leaves a remainder,
 the compiler peels those iterations before the unrolled loop and includes
 them in the linked-image growth limit. This option is
 experimental because saved loop-control work can be outweighed by changes in
 register pressure and instruction selection.
+
+Use `--opt hot_constant_register_residency=true` to offer frequently used
+wide literals as ordinary live ranges. The backend compares the emitted
+instructions with per-use rematerialization, including spill and frame
+instructions, and requires the selected linked image to fit in the original
+image size.
 
 The compiler reuses function-local IR stages across growth trials when a
 function's input IR matches. Module-wide passes still recompute reachability

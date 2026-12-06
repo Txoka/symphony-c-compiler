@@ -1,11 +1,48 @@
 import unittest
 
-from symphony import Target
+from symphony import Target, compile_source
+from symphony.emulator import Machine
 from symphony.targets.symphony import isa
 from symphony.targets.symphony.assembler import Assembler
 
 
 class RegisterValueTests(unittest.TestCase):
+    def test_hot_wide_literals_can_stay_in_registers(self):
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        source = """
+            unsigned a[256], b[256], result[256];
+            int main(void) {
+                unsigned *left = a, *right = b, *out = result;
+                while (out != result + 256) {
+                    unsigned x = *left++, y = *right++;
+                    *out++ = ((x & 0x7f7f7f7fu) + (y & 0x7f7f7f7fu))
+                             ^ ((x ^ y) & 0x80808080u);
+                }
+                return 0;
+            }
+        """
+        left = bytes((i * 13 + 250) & 255 for i in range(1024))
+        right = bytes((i * 29 + 19) & 255 for i in range(1024))
+        expected = bytes((x + y) & 255 for x, y in zip(left, right))
+        observations = []
+        for enabled in (False, True):
+            image = compile_source(source, target=target, optimizations={
+                "hot_constant_register_residency": enabled,
+                "affine_partial_unrolling": True, "max_growth_percent": -1,
+            }).image
+            machine = Machine(image.binary)
+            for name, data in (("a", left), ("b", right)):
+                address = image.symbols[name]
+                machine.memory[address:address + len(data)] = data
+            self.assertEqual(machine.run(image.symbols["_halt"]), 0)
+            address = image.symbols["result"]
+            self.assertEqual(machine.memory[address:address + len(expected)], expected)
+            observations.append((len(image.binary), machine.steps))
+
+        baseline, resident = observations
+        self.assertLessEqual(resident[0], baseline[0])
+        self.assertLess(resident[1], baseline[1])
+
     def test_store_preserves_value_and_load_invalidates_it(self):
         for name in ("comphony-ext", "symphony"):
             a = Assembler(Target(isa=name))

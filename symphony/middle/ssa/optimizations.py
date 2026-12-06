@@ -44,6 +44,8 @@ OPTIMIZATIONS = {
 
     # Try alternative homes for hot spills and price the linked instructions.
     "emitted_cost_register_allocation": True,
+    # Compare hot wide literals in registers with per-use rematerialization.
+    "hot_constant_register_residency": False,
 
     # Use an allocated input register directly for negation and bitwise NOT.
     "direct_unary_operands": True,
