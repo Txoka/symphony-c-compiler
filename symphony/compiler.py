@@ -1325,7 +1325,7 @@ def _early_loop_plans(module, headers=None):
             extra = max(1, len(trial.instructions) - len(function.instructions))
             plan = _LoopPlan(function.name, loop.header, trips, partial, extra)
             plans.append(plan)
-            if partial and optimization_enabled("affine_partial_unrolling"):
+            if partial and trips > 64 and optimization_enabled("affine_partial_unrolling"):
                 # Include peeled iterations in the cheap size estimate.
                 # The scheduler still checks the exact linked size.
                 pair_copies = 1 + trips % 2
