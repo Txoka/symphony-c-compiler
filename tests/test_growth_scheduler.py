@@ -41,6 +41,46 @@ class GrowthSchedulerTests(unittest.TestCase):
                 self.assertLessEqual(unlimited[1], bounded[1])
                 self.assertLess(bounded[1], baseline[1])
 
+    def test_partial_unroll_peels_remainder_and_preserves_carried_values(self):
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        for count in (2050, 2053):
+            with self.subTest(count=count):
+                source = f"""
+                    unsigned result[{count}];
+                    int main(void) {{
+                        unsigned sum = 3;
+                        for (unsigned i = 0; i < {count}; ++i) {{
+                            if (i & 1) sum += i;
+                            else sum += 2;
+                            result[i] = sum;
+                        }}
+                        return sum;
+                    }}
+                """
+                expected = bytearray()
+                value = 3
+                for index in range(count):
+                    value += index if index & 1 else 2
+                    expected.extend(value.to_bytes(4, "big"))
+
+                baseline_size = None
+                baseline_steps = None
+                for budget in (0, 100, -1):
+                    image = compile_source(source, target=target, optimizations={
+                        "affine_partial_unrolling": True, "max_growth_bytes": budget,
+                        "max_growth_percent": -1,
+                    }).image
+                    machine = Machine(image.binary)
+                    self.assertEqual(machine.run(image.symbols["_halt"]), value)
+                    address = image.symbols["result"]
+                    self.assertEqual(machine.memory[address:address + len(expected)], expected)
+                    if budget == 0:
+                        baseline_size, baseline_steps = len(image.binary), machine.steps
+                    elif budget > 0:
+                        self.assertLessEqual(len(image.binary), baseline_size + budget)
+                    else:
+                        self.assertLess(machine.steps, baseline_steps)
+
     def test_growth_search_with_only_inlining_offers(self):
         for bounded in (True, False):
             with self.subTest(bounded=bounded):

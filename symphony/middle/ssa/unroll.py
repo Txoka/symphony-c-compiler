@@ -251,7 +251,8 @@ def partially_unroll(function, header_label, factor=2):
         trips, body_entry, _ = plan
     else:
         body_entry, = (label for label in header.successors if label in loop.blocks)
-    if trips < 8 or trips % factor:
+    remainder = trips % factor
+    if trips < max(8, factor) or (remainder and not affine):
         return None
 
     body_labels = {block.label for block in body}
@@ -262,6 +263,10 @@ def partially_unroll(function, header_label, factor=2):
             operands = (v for _, v in item.extra) if item.op == "phi" else item.args
             if any(def_block.get(value) in body_labels for value in operands):
                 return None
+
+    for _ in range(remainder):
+        preheader = _peel_iteration(function, cfg, header, latch, body, phis, body_entry, preheader)
+        cfg = build_cfg(function)
 
     _clone_second_iteration(function, cfg, header, latch, body, phis, body_entry)
     for _ in range(1, factor.bit_length() - 1):
@@ -274,8 +279,51 @@ def partially_unroll(function, header_label, factor=2):
     return trips
 
 
+def _peel_iteration(function, cfg, header, latch, body, phis, body_entry, preheader):
+    # Keep one-input phis in the copy so undefined incoming values remain
+    # phi operands and do not become undefined instruction operands.
+    clones, labels, mapping = _clone_iterations(
+        function, cfg, header, body, body_entry, header.label + ".peel", {},
+    )
+    entry_phis = [
+        Instruction("phi", mapping[phi.dst], (), phi.type,
+                    ((preheader, dict(phi.extra)[preheader]),))
+        for phi in phis
+    ]
+    clones[0].instructions[1:1] = entry_phis
+    if header.label not in cfg.label_blocks:
+        header.instructions.insert(0, Instruction("label", extra=header.label))
+    entry = cfg.by_label[preheader].terminator()
+    if entry is not None and entry.op in ("jump", "branch_if", "cbranch_if"):
+        target = entry.extra if entry.op == "jump" else entry.extra[1]
+        if cfg.label_blocks.get(target, target) == header.label:
+            entry.extra = labels[header.label] if entry.op == "jump" else (entry.extra[0], labels[header.label])
+    tail = labels[latch.label]
+    for phi in phis:
+        updated = dict(phi.extra)[latch.label]
+        phi.extra = tuple((tail, mapping.get(updated, updated)) if pred == preheader else (pred, value)
+                          for pred, value in phi.extra)
+    insertion = cfg.index_of(header.label)
+    function.blocks[insertion:insertion] = clones
+    return tail
+
+
 def _clone_second_iteration(function, cfg, header, latch, body, phis, body_entry):
-    prefix = header.label + ".pair"
+    carried = {phi.dst: dict(phi.extra)[latch.label] for phi in phis}
+    clones, labels, mapping = _clone_iterations(
+        function, cfg, header, body, body_entry, header.label + ".pair", carried,
+    )
+    if header.label not in cfg.label_blocks:
+        header.instructions.insert(0, Instruction("label", extra=header.label))
+    latch.terminator().extra = labels[header.label]
+    for phi in phis:
+        phi.extra = tuple((labels[latch.label], mapping.get(value, value))
+                          if pred == latch.label else (pred, value) for pred, value in phi.extra)
+    insertion = cfg.index_of(latch.label) + 1
+    function.blocks[insertion:insertion] = clones
+
+
+def _clone_iterations(function, cfg, header, body, body_entry, prefix, mapping):
     originals = [header, *body]
     while any(prefix + "." + str(i) + suffix in cfg.by_label
               or prefix + "." + str(i) + suffix in cfg.label_blocks
@@ -292,7 +340,6 @@ def _clone_second_iteration(function, cfg, header, latch, body, phis, body_entry
                 labels[block.label] + ".fallthrough" if taken is not None and taken != succ
                 else labels[block.label]
             )
-    mapping = {phi.dst: dict(phi.extra)[latch.label] for phi in phis}
     for block in originals:
         for item in block.instructions:
             if item.dst is not None and item.dst not in mapping:
@@ -331,14 +378,7 @@ def _clone_second_iteration(function, cfg, header, latch, body, phis, body_entry
         else:
             items.append(Instruction("jump", extra=target(block.successors[0])))
 
-    if header.label not in cfg.label_blocks:
-        header.instructions.insert(0, Instruction("label", extra=header.label))
-    latch.terminator().extra = labels[header.label]
-    for phi in phis:
-        phi.extra = tuple((labels[latch.label], mapping.get(value, value))
-                          if pred == latch.label else (pred, value) for pred, value in phi.extra)
-    insertion = cfg.index_of(latch.label) + 1
-    function.blocks[insertion:insertion] = clones
+    return clones, labels, mapping
 
 
 def _fixed_trip_plan(cfg, loop, phis, preheader, definitions, def_block, limit):

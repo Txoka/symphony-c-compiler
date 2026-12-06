@@ -1195,6 +1195,7 @@ class _LoopPlan:
 
     @property
     def benefit(self):
+        # Peeled iterations have no loop test. Each complete group keeps one.
         saved = 2 * (self.trips - self.trips // self.factor) if self.partial else 3 * self.trips
         return self.entries * saved
 
@@ -1231,7 +1232,8 @@ def _choose_growth(choices, current, remaining):
             largest = choice
         loop = choice.plan or choice.post_plan
         costs.append((priority, len(choice.candidate.image.binary) - len(current.image.binary),
-                      choice.benefit, loop.loop_key if loop and loop.trips > 64 else None))
+                      choice.benefit, loop.loop_key if loop and optimization_enabled("affine_partial_unrolling")
+                      else None))
     if remaining is not None and largest is not densest:
         benefit = 0
         packed_loops = set()
@@ -1323,11 +1325,14 @@ def _early_loop_plans(module, headers=None):
             extra = max(1, len(trial.instructions) - len(function.instructions))
             plan = _LoopPlan(function.name, loop.header, trips, partial, extra)
             plans.append(plan)
-            if partial and trips > 64:
-                # Prefer larger factors of a long exact count when they fit.
-                # Price each image in the scheduler, never stack alternatives.
-                plans.extend(replace(plan, factor=factor, extra_ir=extra * (factor - 1))
-                             for factor in (4, 8) if trips % factor == 0)
+            if partial and optimization_enabled("affine_partial_unrolling"):
+                # Include peeled iterations in the cheap size estimate.
+                # The scheduler still checks the exact linked size.
+                pair_copies = 1 + trips % 2
+                for factor in (4, 8):
+                    copies = factor - 1 + trips % factor
+                    estimate = (extra * copies + pair_copies - 1) // pair_copies
+                    plans.append(replace(plan, factor=factor, extra_ir=estimate))
     model = optimization_enabled("growth_frequency_model")
     depth_weight = optimization_enabled("loop_depth_weight")
     if plans and model == "cfg":
