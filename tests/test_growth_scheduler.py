@@ -15,6 +15,32 @@ def compilation(size):
 
 
 class GrowthSchedulerTests(unittest.TestCase):
+    def test_large_affine_loops_use_the_linked_budget(self):
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        for loop, expected in (
+            ("for (unsigned i = 0; i < 2048; ++i) result[i] = i * 3;", range(0, 6144, 3)),
+            ("for (unsigned *p = result + 2048; p != result;) { --p; *p = 7; }", [7] * 2048),
+        ):
+            with self.subTest(loop=loop):
+                source = f"unsigned result[2048]; int main(void) {{ {loop} return 0; }}"
+                observations = []
+                for budget in (0, 100, -1):
+                    image = compile_source(source, target=target, optimizations={
+                        "max_growth_bytes": budget, "max_growth_percent": -1,
+                        "affine_partial_unrolling": True,
+                    }).image
+                    machine = Machine(image.binary)
+                    self.assertEqual(machine.run(image.symbols["_halt"]), 0)
+                    address = image.symbols["result"]
+                    output = bytes(machine.memory[address:address + 8192])
+                    self.assertEqual(output, b"".join(word.to_bytes(4, "big") for word in expected))
+                    observations.append((len(image.binary), machine.steps))
+
+                baseline, bounded, unlimited = observations
+                self.assertLessEqual(bounded[0], baseline[0] + 100)
+                self.assertLessEqual(unlimited[1], bounded[1])
+                self.assertLess(bounded[1], baseline[1])
+
     def test_growth_search_with_only_inlining_offers(self):
         for bounded in (True, False):
             with self.subTest(bounded=bounded):

@@ -32,6 +32,8 @@ OPTIMIZATIONS = {
 
     # Pair iterations of small loops with a proven even trip count.
     "partial_trip_unrolling": True,
+    # Offer larger partial-unroll factors for algebraically counted loops.
+    "affine_partial_unrolling": False,
     "loop_induction_planning": True,
     # Carry repeated arbitrary-width strides before lowering constant products.
     "constant_stride_recurrences": True,

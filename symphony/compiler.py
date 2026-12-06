@@ -53,7 +53,7 @@ from .middle.ssa.predicate_edges import thread_predicate_edges
 from .middle.ssa.optimizations import optimization_settings
 from .middle.ssa.reductions import fold_affine_reductions
 from .middle.ssa.private_endian import normalize_private_endian_buffers
-from .middle.ssa.unroll import partially_unroll_two, unroll_one_loop
+from .middle.ssa.unroll import partially_unroll, unroll_one_loop
 from .middle.ssa.strength import expand_sparse_constant_products
 from .middle.ssa.induction_planner import carry_constant_products, plan_inductions
 from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
@@ -447,6 +447,8 @@ class Compiler:
         offers = specialization[1] if specialization else ()
         if bool(plans) == bool(offers) or len(plans or offers) < 2:
             return None
+        if len({p.loop_key for p in plans}) != len(plans):
+            return None
         if offers and not disjoint_inline_choices(name for name, _ in offers):
             return None
         gains = [p.benefit for p in plans] if plans else [gain for _, gain in offers]
@@ -589,7 +591,7 @@ class Compiler:
         def loop_choices():
             for index in range(loop_start, len(plans)):
                 plan = plans[index]
-                if plan in selected_loops:
+                if any(plan.loop_key == chosen.loop_key for chosen in selected_loops):
                     continue
                 trial = _copy_module_ir(ir)
                 if not _apply_loop_plans(trial, [*selected_loops, plan]):
@@ -616,7 +618,7 @@ class Compiler:
                                         repeated=alternative, specialization=offers)
 
             for plan in exposed_plans:
-                if plan in post_inline_loops:
+                if any(plan.loop_key == chosen.loop_key for chosen in post_inline_loops):
                     continue
                 try:
                     if not can_lower():
@@ -1185,10 +1187,16 @@ class _LoopPlan:
     partial: bool
     extra_ir: int
     entries: float = field(default=1, compare=False)
+    factor: int = 2
+
+    @property
+    def loop_key(self):
+        return self.function, self.header
 
     @property
     def benefit(self):
-        return self.entries * (self.trips if self.partial else 3 * self.trips)
+        saved = 2 * (self.trips - self.trips // self.factor) if self.partial else 3 * self.trips
+        return self.entries * saved
 
 
 @dataclass
@@ -1221,14 +1229,18 @@ def _choose_growth(choices, current, remaining):
             densest = choice
         if largest is None or (choice.benefit, priority) > (largest.benefit, largest.priority(current)):
             largest = choice
+        loop = choice.plan or choice.post_plan
         costs.append((priority, len(choice.candidate.image.binary) - len(current.image.binary),
-                      choice.benefit))
+                      choice.benefit, loop.loop_key if loop and loop.trips > 64 else None))
     if remaining is not None and largest is not densest:
         benefit = 0
-        for _, growth, saving in sorted(costs, reverse=True):
-            if growth <= remaining:
+        packed_loops = set()
+        for _, growth, saving, loop in sorted(costs, key=lambda cost: cost[:3], reverse=True):
+            if growth <= remaining and loop not in packed_loops:
                 remaining -= growth
                 benefit += saving
+                if loop is not None:
+                    packed_loops.add(loop)
         if largest.benefit > benefit:
             return largest
     return densest
@@ -1242,7 +1254,7 @@ def _apply_loop_plans(module, plans):
         function = functions.get(plan.function)
         if function is None:
             return False
-        trips = (partially_unroll_two(function, plan.header) if plan.partial
+        trips = (partially_unroll(function, plan.header, plan.factor) if plan.partial
                  else unroll_one_loop(function, header=plan.header))
         if trips != plan.trips:
             return False
@@ -1301,7 +1313,7 @@ def _early_loop_plans(module, headers=None):
             if optimization_enabled("early_trip_unrolling") and optimization_enabled("known_trip_full_unrolling"):
                 trips = unroll_one_loop(trial, header=loop.header)
             if trips is None and optimization_enabled("partial_trip_unrolling"):
-                trips = partially_unroll_two(trial, loop.header)
+                trips = partially_unroll(trial, loop.header)
                 partial = True
             if trips is None or trips < 2:
                 continue
@@ -1309,7 +1321,13 @@ def _early_loop_plans(module, headers=None):
             # A paired iteration skips a comparison and a branch. Full
             # expansion can remove the induction update as well.
             extra = max(1, len(trial.instructions) - len(function.instructions))
-            plans.append(_LoopPlan(function.name, loop.header, trips, partial, extra))
+            plan = _LoopPlan(function.name, loop.header, trips, partial, extra)
+            plans.append(plan)
+            if partial and trips > 64:
+                # Prefer larger factors of a long exact count when they fit.
+                # Price each image in the scheduler, never stack alternatives.
+                plans.extend(replace(plan, factor=factor, extra_ir=extra * (factor - 1))
+                             for factor in (4, 8) if trips % factor == 0)
     model = optimization_enabled("growth_frequency_model")
     depth_weight = optimization_enabled("loop_depth_weight")
     if plans and model == "cfg":
@@ -1318,7 +1336,8 @@ def _early_loop_plans(module, headers=None):
     elif plans and model == "call-depth":
         counts = call_depth_counts(module, depth_weight)
         plans = [replace(p, entries=counts[p.function]) for p in plans]
-    return sorted(plans, key=lambda p: (-p.benefit / p.extra_ir, p.function, p.header))
+    pair_prices = {p.loop_key: p.benefit / p.extra_ir for p in plans if p.factor == 2}
+    return sorted(plans, key=lambda p: (-pair_prices[p.loop_key], *p.loop_key, -p.factor))
 
 
 def _cleanup_specialized_module(module, *, unrolled=False):

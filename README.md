@@ -231,6 +231,14 @@ fast paths cannot select a portfolio, the single-family search allows one
 additional linked probe. Use `growth_order=unroll-first` or
 `growth_order=inline-first` with `--opt` to compare fixed priorities.
 
+Use `--opt affine_partial_unrolling=true` to try partial unrolling on
+header-tested loops with a provable affine integer or pointer induction.
+Pointer proofs require fixed offsets from the same object. For long loops,
+the scheduler can try factors of two, four, and eight that divide the exact
+trip count. All variants share the linked-image growth limit. This option is
+experimental because saved loop-control work can be outweighed by changes in
+register pressure and instruction selection.
+
 The compiler reuses function-local IR stages across growth trials when a
 function's input IR matches. Module-wide passes still recompute reachability
 and call effects, and every candidate uses the exact linked size for the
