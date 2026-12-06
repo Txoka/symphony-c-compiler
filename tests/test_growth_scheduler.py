@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -40,6 +41,17 @@ class GrowthSchedulerTests(unittest.TestCase):
                 self.assertLessEqual(bounded[0], baseline[0] + 100)
                 self.assertLessEqual(unlimited[1], bounded[1])
                 self.assertLess(bounded[1], baseline[1])
+
+    def test_affine_pricing_preserves_lowered_zero_fill(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "primes.c"
+        target = Target(isa="comphony-ext", bss_mode="assume-zeroed")
+        def compile_with(**options):
+            return compile_source(path.read_text(), filename=str(path), target=target,
+                                  optimizations=options).image.binary
+
+        rolled = compile_with(affine_partial_unrolling=False)
+        self.assertEqual(compile_with(affine_partial_unrolling=True), rolled)
+        self.assertNotEqual(compile_with(affine_partial_unrolling=True, affine_factor_pricing=False), rolled)
 
     def test_partial_unroll_peels_remainder_and_preserves_carried_values(self):
         target = Target(isa="comphony-ext", bss_mode="assume-zeroed")

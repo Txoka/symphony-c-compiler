@@ -231,14 +231,21 @@ fast paths cannot select a portfolio, the single-family search allows one
 additional linked probe. Use `growth_order=unroll-first` or
 `growth_order=inline-first` with `--opt` to compare fixed priorities.
 
-Use `--opt affine_partial_unrolling=true` to try partial unrolling on
-header-tested loops with a provable affine integer or pointer induction.
-Pointer proofs require fixed offsets from the same object. The scheduler can
-try factors of two, four, and eight for long loops. When the exact count leaves a remainder,
-the compiler peels those iterations before the unrolled loop and includes
-them in the linked-image growth limit. This option is
-experimental because saved loop-control work can be outweighed by changes in
-register pressure and instruction selection.
+The default compiler can partially unroll header-tested loops with a proven
+affine integer or pointer induction. Pointer proofs require fixed offsets from
+the same object. For long loops, the bounded scheduler prices factors of two,
+four and eight from the block sizes in the already linked rolled program. It
+counts peeled remainder iterations in the price, skips loops removed during
+lowering and skips bodies containing calls introduced by target legalization.
+It ranks factor upgrades by estimated loop-control savings per extra byte and
+submits one batch to the shared inlining and unrolling scheduler. For a single
+eligible loop it can also probe the next larger factor. Every accepted change
+still passes the linked-image byte cap. These prices and savings are estimates.
+
+Use `--opt affine_partial_unrolling=false` to restore the legacy trip-count
+policy. Use `--opt affine_factor_pricing=false` to keep affine proofs and
+compare factors individually. Exhaustive search, fixed priorities and strict
+per-change tradeoffs also retain individual factor trials.
 
 Use `--opt hot_constant_register_residency=true` to offer frequently used
 wide literals as ordinary live ranges. The backend compares the emitted

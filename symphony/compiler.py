@@ -60,7 +60,9 @@ from .middle.ssa.invariant_choice import hoist_invariant_affine_choices
 from .middle.analysis.profitability import live_pressure_by_block
 from .middle.analysis.memory import DIRECT, UNKNOWN, MemoryLocations, summarize_effects
 from .middle.analysis.frequency import ExecutionFrequency, call_depth_counts
-from .middle.analysis.growth import disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment
+from .middle.analysis.growth import (
+    disjoint_inline_choices, inline_pricing_roots, pack_growth, pricing_fragment, shortlist_affine_factors,
+)
 from .middle.analysis.cfg import build_cfg
 from .middle.analysis.dominance import build_dominator_tree, find_natural_loops
 from .middle.ssa.partial_inline import guard_inline_candidates, inline_growth_choices
@@ -557,11 +559,19 @@ class Compiler:
         # image. Rebuild the surviving alternative after a choice changes the IR.
         policy = optimization_enabled("growth_order")
         bounded = optimization_enabled("bounded_growth_search")
+        affine_groups = []
         if policy == "benefit-per-byte" and bounded:
-            portfolio = self._try_growth_portfolio(frontend, ir, plans, best, repeated,
-                                                  specialization, baseline, limit)
-            if portfolio is not None:
-                return portfolio
+            if (optimization_enabled("affine_factor_pricing") and optimization_enabled("growth_batch_trials")
+                    and optimization_enabled("growth_group_tradeoff") and any(p.factor > 2 for p in plans)):
+                affine_groups = shortlist_affine_factors(plans, best, limit)
+                large = {p.loop_key for p in plans if p.factor > 2}
+                plans = [p for p in plans if p.loop_key not in large]
+            if not affine_groups:
+                portfolio = self._try_growth_portfolio(frontend, ir, plans, best, repeated,
+                                                       specialization, baseline, limit)
+                if portfolio is not None:
+                    return portfolio
+        groups = affine_groups + [(p,) for p in plans]
         selected_loops = []
         selected_helpers = []
         post_inline_loops = []
@@ -589,12 +599,15 @@ class Compiler:
             return self._lower_after_inlining(frontend, trial)
 
         def loop_choices():
-            for index in range(loop_start, len(plans)):
-                plan = plans[index]
-                if any(plan.loop_key == chosen.loop_key for chosen in selected_loops):
+            priced = set()
+            for index in range(loop_start, len(groups)):
+                group = groups[index]
+                if any(p.loop_key in priced for p in group):
+                    continue
+                if any(p.loop_key == chosen.loop_key for p in group for chosen in selected_loops):
                     continue
                 trial = _copy_module_ir(ir)
-                if not _apply_loop_plans(trial, [*selected_loops, plan]):
+                if not _apply_loop_plans(trial, [*selected_loops, *group]):
                     continue
                 try:
                     if not can_lower():
@@ -613,8 +626,11 @@ class Compiler:
                         candidate = alternative[0]
                 except (ConditionalBranchRangeError, ImageCapacityError):
                     continue
-                if _fits_growth_budget(best, candidate, baseline, limit, plan.benefit):
-                    yield _GrowthChoice(candidate, plan.benefit, index, plan=plan,
+                gain = sum(p.benefit for p in group)
+                if _fits_growth_budget(best, candidate, baseline, limit, gain):
+                    if index < len(affine_groups):
+                        priced.update(p.loop_key for p in group)
+                    yield _GrowthChoice(candidate, gain, index, plan=group[0],
                                         repeated=alternative, specialization=offers)
 
             for plan in exposed_plans:
@@ -709,7 +725,7 @@ class Compiler:
                 return best
             best = choice.candidate
             if choice.plan is not None:
-                selected_loops.append(choice.plan)
+                selected_loops.extend(groups[choice.index])
                 loop_start = 0 if competing else choice.index + 1
                 repeated, specialization = choice.repeated, choice.specialization
                 inline_start = 0
